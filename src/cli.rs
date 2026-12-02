@@ -1,6 +1,7 @@
-use crate::{ai, config::Config, download, runner, types::Tool};
+use crate::{ai, config::Config, download, runner, types::Tool, workspace};
 use clap::{Parser, Subcommand};
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
@@ -19,8 +20,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Clone a personal tool repository into ~/.zfr/workspace
-    Init { repo: Option<String> },
+    /// Add a local script or tool directory to the workspace
+    Add {
+        local_path: PathBuf,
+        alias: Option<String>,
+    },
     /// Fast-forward the personal tool repository
     Pull,
     /// Push committed changes from the personal tool repository
@@ -31,29 +35,22 @@ enum Commands {
 }
 
 pub fn run() -> Result<(), String> {
+    let config = Config::ensure()?;
     let cli = Cli::parse();
     if cli.version {
         println!("zfr {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if let Some(Commands::Init { repo }) = &cli.command {
-        let repo = match repo {
-            Some(repo) => repo.clone(),
-            None => prompt_repo()?,
-        };
-        let config = Config::init(&repo)?;
-        println!("Workspace ready at {}", config.workspace().display());
-        return Ok(());
-    }
-    let config = match Config::load()? {
-        Some(config) => config,
-        None => {
-            println!("Set up your personal tool repository first.");
-            let repo = prompt_repo()?;
-            Config::init(&repo)?
-        }
-    };
     match &cli.command {
+        Some(Commands::Add { local_path, alias }) => {
+            let alias = match alias {
+                Some(alias) => alias.clone(),
+                None => prompt_alias()?,
+            };
+            let destination = workspace::add(&config, local_path, &alias)?;
+            println!("Added {}", destination.display());
+            return Ok(());
+        }
         Some(Commands::Pull) => return download::sync_workspace(&config.workspace(), "pull"),
         Some(Commands::Push) => return download::sync_workspace(&config.workspace(), "push"),
         _ => {}
@@ -62,7 +59,16 @@ pub fn run() -> Result<(), String> {
         Some(Commands::Tool(args)) => args,
         _ => Vec::new(),
     };
-    let tools = ai::scan(&config)?;
+    if args
+        .first()
+        .is_some_and(|name| workspace::is_reserved(name))
+    {
+        return Err(format!(
+            "{} is reserved and not available in Phase 1",
+            args[0]
+        ));
+    }
+    let tools = workspace::scan(&config)?;
     if args.is_empty() {
         if tools.is_empty() {
             println!("No tools found in {}", config.workspace().display());
@@ -82,9 +88,16 @@ pub fn run() -> Result<(), String> {
         .iter()
         .filter(|tool| tool.category == args[0])
         .collect();
-    if args.len() == 1 && !category.is_empty() {
-        show(&category);
+    if args.len() == 1 && config.workspace().join(&args[0]).is_dir() {
+        if category.is_empty() {
+            println!("No tools in {}", args[0]);
+        } else {
+            show(&category);
+        }
         return Ok(());
+    }
+    if args.len() >= 2 && config.workspace().join(&args[0]).is_dir() {
+        return Err(format!("unknown tool: {} {}", args[0], args[1]));
     }
     let query = args.join(" ").to_lowercase();
     let matches = ai::search(&tools, &query);
@@ -105,12 +118,12 @@ fn show(tools: &[&Tool]) {
     }
 }
 
-fn prompt_repo() -> Result<String, String> {
-    print!("Git repository URL: ");
+fn prompt_alias() -> Result<String, String> {
+    print!("Tool name (category/action): ");
     io::stdout().flush().map_err(|e| e.to_string())?;
-    let mut repo = String::new();
+    let mut alias = String::new();
     io::stdin()
-        .read_line(&mut repo)
+        .read_line(&mut alias)
         .map_err(|e| e.to_string())?;
-    Ok(repo.trim().to_owned())
+    Ok(alias.trim().to_owned())
 }

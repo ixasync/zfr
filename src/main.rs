@@ -4,6 +4,7 @@ mod config;
 mod download;
 mod runner;
 mod types;
+mod workspace;
 
 fn main() {
     if let Err(message) = cli::run() {

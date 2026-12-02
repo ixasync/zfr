@@ -1,0 +1,212 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::{config::Config, types::Tool};
+
+const RESERVED: &[&str] = &[
+    "add", "config", "push", "pull", "mount", "sync", "clean", "update",
+];
+const ENTRIES: &[&str] = &["run", "run.exe", "run.sh", "run.ps1", "run.bat", "run.py"];
+
+pub fn is_reserved(name: &str) -> bool {
+    RESERVED.contains(&name.to_ascii_lowercase().as_str())
+}
+
+pub fn add(config: &Config, source: &Path, alias: &str) -> Result<PathBuf, String> {
+    let (category, action) = alias
+        .split_once('/')
+        .ok_or("tool name must be category/action")?;
+    if alias.matches('/').count() != 1 || !valid_name(category) || !valid_name(action) {
+        return Err("tool name must be category/action using letters, digits, '-' or '_'".into());
+    }
+    if is_reserved(category) {
+        return Err(format!("{category} is a reserved category name"));
+    }
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
+        return Err("source must be a regular file or directory".into());
+    }
+    let entry = if metadata.is_file() {
+        Some(entry_name(source)?)
+    } else {
+        if !has_entry(source) {
+            return Err("tool directory has no run entry point".into());
+        }
+        None
+    };
+    let parent = config.workspace().join(category);
+    fs::create_dir_all(&parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    let destination = parent.join(action);
+    let temporary = parent.join(format!(".{action}.tmp"));
+    if fs::symlink_metadata(&destination).is_ok() || fs::symlink_metadata(&temporary).is_ok() {
+        return Err(format!(
+            "tool already exists or import is pending: {}",
+            destination.display()
+        ));
+    }
+    if metadata.is_dir() {
+        let source = fs::canonicalize(source).map_err(|e| e.to_string())?;
+        let parent = fs::canonicalize(&parent).map_err(|e| e.to_string())?;
+        if parent.starts_with(&source) {
+            return Err("cannot import a directory into itself".into());
+        }
+    }
+    fs::create_dir(&temporary).map_err(|e| format!("cannot stage tool: {e}"))?;
+    let copied = match entry {
+        Some(entry) => fs::copy(source, temporary.join(entry))
+            .map(|_| ())
+            .map_err(|e| format!("cannot copy tool: {e}")),
+        None => copy_directory(source, &temporary),
+    };
+    if let Err(error) = copied {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(format!("cannot install tool: {error}"));
+    }
+    Ok(destination)
+}
+
+pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {
+    let workspace = config.workspace();
+    let mut tools = Vec::new();
+    for category in
+        fs::read_dir(&workspace).map_err(|e| format!("cannot scan {}: {e}", workspace.display()))?
+    {
+        let category = category.map_err(|e| e.to_string())?;
+        if !category.file_type().map_err(|e| e.to_string())?.is_dir() {
+            continue;
+        }
+        let category_name = category.file_name().to_string_lossy().into_owned();
+        if category_name.starts_with('.') || is_reserved(&category_name) {
+            continue;
+        }
+        for action in fs::read_dir(category.path()).map_err(|e| e.to_string())? {
+            let action = action.map_err(|e| e.to_string())?;
+            if action.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if !action.file_type().map_err(|e| e.to_string())?.is_dir()
+                || !has_entry(&action.path())
+            {
+                continue;
+            }
+            tools.push(Tool {
+                category: category_name.clone(),
+                action: action.file_name().to_string_lossy().into_owned(),
+                description: description(&action.path()),
+            });
+        }
+    }
+    tools.sort_by(|a, b| (&a.category, &a.action).cmp(&(&b.category, &b.action)));
+    Ok(tools)
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn entry_name(path: &Path) -> Result<&'static str, String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid script file name")?;
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "sh" => Ok("run.sh"),
+        "ps1" => Ok("run.ps1"),
+        "bat" => Ok("run.bat"),
+        "py" => Ok("run.py"),
+        "exe" => Ok("run.exe"),
+        "" if !name.starts_with('.') => Ok(if cfg!(windows) { "run.exe" } else { "run" }),
+        _ => Err(format!("unsupported script type: {}", path.display())),
+    }
+}
+
+fn has_entry(path: &Path) -> bool {
+    ENTRIES.iter().any(|name| path.join(name).is_file())
+}
+
+fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
+    for item in
+        fs::read_dir(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?
+    {
+        let item = item.map_err(|e| e.to_string())?;
+        let kind = item.file_type().map_err(|e| e.to_string())?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "symbolic links are not supported: {}",
+                item.path().display()
+            ));
+        }
+        let target = destination.join(item.file_name());
+        if kind.is_dir() {
+            fs::create_dir(&target).map_err(|e| e.to_string())?;
+            copy_directory(&item.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(item.path(), &target).map_err(|e| e.to_string())?;
+        } else {
+            return Err(format!("unsupported file type: {}", item.path().display()));
+        }
+    }
+    Ok(())
+}
+
+fn description(path: &Path) -> String {
+    let preferred: &[&str] = if cfg!(windows) {
+        &["run.ps1", "run.bat", "run.py"]
+    } else {
+        &["run.sh", "run.py"]
+    };
+    for name in preferred {
+        if let Ok(text) = fs::read_to_string(path.join(name)) {
+            if let Some(comment) = first_comment(&text) {
+                return comment;
+            }
+        }
+    }
+    if let Ok(text) = fs::read_to_string(path.join("README.md")) {
+        if let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
+            return line.trim_start_matches('#').trim().to_owned();
+        }
+    }
+    String::new()
+}
+
+fn first_comment(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("#!") {
+            continue;
+        }
+        let comment = line
+            .strip_prefix('#')
+            .or_else(|| line.strip_prefix("::"))
+            .or_else(|| {
+                let lower = line.to_ascii_lowercase();
+                if lower.starts_with("rem ") {
+                    Some(&line[4..])
+                } else if lower.starts_with("@rem ") {
+                    Some(&line[5..])
+                } else {
+                    None
+                }
+            });
+        match comment.map(str::trim) {
+            Some(comment) if !comment.is_empty() => return Some(comment.to_owned()),
+            Some(_) => continue,
+            None => break,
+        }
+    }
+    None
+}

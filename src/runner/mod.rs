@@ -2,6 +2,7 @@ use std::process::Command;
 
 use crate::config::Config;
 
+mod permission;
 mod python_uv;
 
 pub fn run(config: &Config, category: &str, action: &str, args: &[String]) -> Result<(), String> {
@@ -21,6 +22,7 @@ pub fn run(config: &Config, category: &str, action: &str, args: &[String]) -> Re
         .find(|(entry, _)| directory.join(entry).is_file())
         .ok_or_else(|| format!("no compatible entry point for {category} {action}"))?;
     let path = directory.join(entry);
+    permission::ensure_executable(&path)?;
     let mut command = match *kind {
         "powershell" => {
             let mut command = Command::new("powershell.exe");
@@ -43,7 +45,18 @@ pub fn run(config: &Config, category: &str, action: &str, args: &[String]) -> Re
     };
     let status = command
         .args(args)
-        .env("zfr_TOOL_DIR", &directory)
+        .env("ZFR_TOOL_DIR", &directory)
+        .env("ZFR_CACHE_DIR", config.cache())
+        .env(
+            "ZFR_OS",
+            if cfg!(windows) {
+                "windows"
+            } else if cfg!(target_os = "macos") {
+                "macos"
+            } else {
+                "linux"
+            },
+        )
         .status()
         .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
     if status.success() {
