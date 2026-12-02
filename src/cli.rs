@@ -1,27 +1,45 @@
 use crate::{ai, config::Config, download, runner, types::Tool};
-use std::env;
+use clap::{Parser, Subcommand};
 use std::io::{self, Write};
 
+#[derive(Parser)]
+#[command(
+    about = "Find and run tools from your personal workspace",
+    version,
+    disable_version_flag = true
+)]
+struct Cli {
+    /// Print the version
+    #[arg(short = 'v', long = "version")]
+    version: bool,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Clone a personal tool repository into ~/.zfr/workspace
+    Init { repo: Option<String> },
+    /// Fast-forward the personal tool repository
+    Pull,
+    /// Push committed changes from the personal tool repository
+    Push,
+    /// Search or run a tool by category and action
+    #[command(external_subcommand)]
+    Tool(Vec<String>),
+}
+
 pub fn run() -> Result<(), String> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
-        println!(
-            "zfr [category [action [args...]]]\nzfr <keywords>\nzfr init [repository-url]\nzfr pull | push\nzfr -v | --version"
-        );
-        return Ok(());
-    }
-    if matches!(args.first().map(String::as_str), Some("-v" | "--version")) {
+    let cli = Cli::parse();
+    if cli.version {
         println!("zfr {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if args.first().is_some_and(|arg| arg == "init") {
-        if args.len() > 2 {
-            return Err("usage: zfr init [repository-url]".into());
-        }
-        let repo = if let Some(repo) = args.get(1) {
-            repo.clone()
-        } else {
-            prompt_repo()?
+    if let Some(Commands::Init { repo }) = &cli.command {
+        let repo = match repo {
+            Some(repo) => repo.clone(),
+            None => prompt_repo()?,
         };
         let config = Config::init(&repo)?;
         println!("Workspace ready at {}", config.workspace().display());
@@ -35,13 +53,15 @@ pub fn run() -> Result<(), String> {
             Config::init(&repo)?
         }
     };
-    if matches!(args.first().map(String::as_str), Some("pull" | "push")) {
-        if args.len() != 1 {
-            return Err("usage: zfr pull | push".into());
-        }
-        let operation = if args[0] == "pull" { "pull" } else { "push" };
-        return download::sync_workspace(&config.workspace(), operation);
+    match &cli.command {
+        Some(Commands::Pull) => return download::sync_workspace(&config.workspace(), "pull"),
+        Some(Commands::Push) => return download::sync_workspace(&config.workspace(), "push"),
+        _ => {}
     }
+    let args = match cli.command {
+        Some(Commands::Tool(args)) => args,
+        _ => Vec::new(),
+    };
     let tools = ai::scan(&config)?;
     if args.is_empty() {
         if tools.is_empty() {
