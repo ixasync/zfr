@@ -21,12 +21,29 @@ case ${1-} in
         ;;
 esac
 
+: "${HOME:?Cannot locate the user home directory}"
 root_dir="$HOME/.zfr"
 install_dir="$root_dir/self"
-mkdir -p "$install_dir" "$root_dir/workspace" "$root_dir/cache" "$root_dir/ai"
-stage=$(mktemp -d "$install_dir/.install.XXXXXXXX")
-trap 'rm -rf "$stage"' EXIT
+stage=$(mktemp -d "$HOME/.zfr-install.XXXXXXXX")
+fresh="$stage/new"
+lock="$HOME/.zfr-install.lock"
+locked=false
+cleanup() {
+    if [ -e "$stage/old" ] || [ -L "$stage/old" ]; then
+        if [ ! -e "$root_dir" ] && [ ! -L "$root_dir" ]; then
+            mv "$stage/old" "$root_dir"
+        fi
+    fi
+    if [ -e "$stage/old" ] || [ -L "$stage/old" ]; then
+        echo "Previous installation remains at $stage/old" >&2
+    else
+        rm -rf "$stage"
+    fi
+    if [ "$locked" = true ]; then rmdir "$lock"; fi
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+mkdir -p "$fresh/self" "$fresh/workspace" "$fresh/cache" "$fresh/ai"
 if [ "$dev" = true ]; then
     cargo install --debug --locked --no-track --path "$project_dir" --root "$stage" --bin zfr
     mv "$stage/bin/zfr" "$stage/zfr.tmp"
@@ -48,7 +65,7 @@ else
 fi
 [ -s "$stage/zfr.tmp" ] || { echo 'The binary is empty.' >&2; exit 1; }
 chmod 755 "$stage/zfr.tmp"
-mv -f "$stage/zfr.tmp" "$install_dir/zfr"
+mv "$stage/zfr.tmp" "$fresh/self/zfr"
 
 configure_path() {
     path_line='case ":$PATH:" in *":$HOME/.zfr/self:"*) ;; *) export PATH="$HOME/.zfr/self:$PATH" ;; esac'
@@ -78,5 +95,12 @@ configure_path() {
         fi
     done
 }
+mkdir "$lock" || { echo "Cannot acquire installer lock: $lock" >&2; exit 1; }
+locked=true
 configure_path
+if [ -e "$root_dir" ] || [ -L "$root_dir" ]; then
+    mv "$root_dir" "$stage/old"
+fi
+mv "$fresh" "$root_dir"
+rm -rf "$stage/old"
 printf 'Installed %s/zfr. Open a new terminal and run zfr -h.\n' "$install_dir"

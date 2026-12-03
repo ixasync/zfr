@@ -20,14 +20,17 @@ if ($args.Count -gt 0) {
 
 $rootDir = Join-Path $env:USERPROFILE '.zfr'
 $installDir = Join-Path $rootDir 'self'
-foreach ($name in 'self', 'workspace', 'cache', 'ai') {
-    [IO.Directory]::CreateDirectory((Join-Path $rootDir $name)) | Out-Null
-}
 $destination = Join-Path $installDir 'zfr.exe'
-$stage = Join-Path $installDir ("zfr-{0}.tmp" -f [guid]::NewGuid())
+$workDir = Join-Path $env:USERPROFILE (".zfr-install-{0}" -f [guid]::NewGuid())
+$fresh = Join-Path $workDir 'new'
+$old = Join-Path $workDir 'old'
+$stage = Join-Path $fresh 'self\zfr.exe'
 try {
+    foreach ($name in 'self', 'workspace', 'cache', 'ai') {
+        [IO.Directory]::CreateDirectory((Join-Path $fresh $name)) | Out-Null
+    }
     if ($dev) {
-        $buildRoot = "$stage.build"
+        $buildRoot = Join-Path $workDir 'build'
         try {
             & cargo install --debug --locked --no-track --path $PSScriptRoot --root $buildRoot --bin zfr
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -48,23 +51,40 @@ try {
         Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $stage
     }
     if ((Get-Item -LiteralPath $stage).Length -eq 0) { throw 'The binary is empty.' }
-    if ([IO.File]::Exists($destination)) {
-        $backup = "$stage.old"
-        [IO.File]::Replace($stage, $destination, $backup)
-        Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
-    } else {
-        [IO.File]::Move($stage, $destination)
+
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (($userPath -split ';') -notcontains $installDir) {
+        $newPath = (@($installDir, $userPath) -ne '') -join ';'
+        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    }
+    if (($env:Path -split ';') -notcontains $installDir) {
+        $env:Path = "$installDir;$env:Path"
+    }
+
+    if ([IO.Directory]::Exists($rootDir)) {
+        [IO.Directory]::Move($rootDir, $old)
+    }
+    try {
+        [IO.Directory]::Move($fresh, $rootDir)
+    } catch {
+        if ([IO.Directory]::Exists($old) -and ![IO.Directory]::Exists($rootDir)) {
+            [IO.Directory]::Move($old, $rootDir)
+        }
+        throw
+    }
+    if ([IO.Directory]::Exists($old)) {
+        # rmdir handles read-only Git objects and unlinks directory junctions.
+        Push-Location -LiteralPath $workDir
+        try {
+            & cmd.exe /d /c 'rmdir /s /q old'
+            if ($LASTEXITCODE -ne 0) { throw "Cannot remove previous installation at $old" }
+        } finally {
+            Pop-Location
+        }
     }
 } finally {
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
-}
-
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-if (($userPath -split ';') -notcontains $installDir) {
-    $newPath = (@($installDir, $userPath) -ne '') -join ';'
-    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-}
-if (($env:Path -split ';') -notcontains $installDir) {
-    $env:Path = "$installDir;$env:Path"
+    if ([IO.Directory]::Exists($workDir) -and ![IO.Directory]::Exists($old)) {
+        Remove-Item -LiteralPath $workDir -Recurse -Force
+    }
 }
 Write-Output "Installed $destination. Run zfr -h."
