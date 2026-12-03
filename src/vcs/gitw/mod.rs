@@ -16,6 +16,7 @@ pub struct AuthConfig {
 
 pub trait GitWrap {
     fn name(&self) -> &'static str;
+    fn check_remote(&self, cwd: &Path, url: &str) -> Result<()>;
     fn clone_repo(&self, url: &str, dest: &Path, branch: Option<&str>) -> Result<()>;
     fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()>;
     fn has_changes(&self, repo_dir: &Path, rel_path: Option<&Path>) -> Result<bool>;

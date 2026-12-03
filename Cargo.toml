@@ -11,4 +11,5 @@ git2 = { version = "0.19", features = ["vendored-libgit2", "vendored-openssl"] }
 rpassword = "7.5.5"
 serde = { version = "1.0", features = ["derive"] }
 toml = "1.2.3"
+url = "2.5"
 which = "7.0"

@@ -1,16 +1,9 @@
 use std::fs;
 
 use crate::config::Config;
-use crate::vcs::gitw::{AuthConfig, create_git_wrap};
+use crate::vcs::gitw::{GitWrap, create_git_wrap};
 
-pub fn prepare_workspace(config: &Config, repo: &str, token: Option<&str>) -> Result<(), String> {
-    let gitwrap = create_git_wrap(
-        config.force_embedded_git()?,
-        AuthConfig {
-            token: token.map(str::to_owned),
-            ..Default::default()
-        },
-    );
+pub fn prepare_workspace(config: &Config, repo: &str, gitwrap: &dyn GitWrap) -> Result<(), String> {
     let workspace = config.workspace();
     if workspace.join(".git").exists() {
         return gitwrap
@@ -49,19 +42,13 @@ pub fn prepare_workspace(config: &Config, repo: &str, token: Option<&str>) -> Re
 
 pub fn sync_workspace(config: &Config, operation: &str) -> Result<(), String> {
     let _lock = config.lock()?;
-    let (repo, token) = config.workspace_settings()?;
+    let (repo, auth) = config.workspace_settings()?;
     repo.ok_or("configure a personal repository with zfr config first")?;
     let workspace = config.workspace();
     if !workspace.join(".git").exists() {
         return Err("workspace is not a Git repository; run zfr config".into());
     }
-    let gitwrap = create_git_wrap(
-        config.force_embedded_git()?,
-        AuthConfig {
-            token,
-            ..Default::default()
-        },
-    );
+    let gitwrap = create_git_wrap(config.force_embedded_git()?, auth);
     let branch = gitwrap
         .current_branch(&workspace)
         .map_err(|error| format!("cannot read branch: {error:#}"))?;

@@ -16,10 +16,14 @@ impl SystemGit {
         Self { git_bin, auth }
     }
 
-    fn command(&self, cwd: &Path) -> Result<Command> {
+    fn command(&self, cwd: &Path, url: Option<&str>) -> Result<Command> {
         let mut command = Command::new(&self.git_bin);
         command.current_dir(cwd);
-        if let Some(token) = self.auth.token.as_deref().filter(|token| !token.is_empty()) {
+        if let Some(token) =
+            self.auth.token.as_deref().filter(|token| {
+                !token.is_empty() && url.is_some_and(|url| url.starts_with("https://"))
+            })
+        {
             let helper_dir = dirs::home_dir()
                 .context("cannot find home directory for Git credentials")?
                 .join(".zfr/self");
@@ -58,8 +62,12 @@ impl SystemGit {
     }
 
     fn run(&self, cwd: &Path, args: &[&str]) -> Result<Output> {
+        self.run_with_remote(cwd, args, None)
+    }
+
+    fn run_with_remote(&self, cwd: &Path, args: &[&str], url: Option<&str>) -> Result<Output> {
         let output = self
-            .command(cwd)?
+            .command(cwd, url)?
             .args(args)
             .output()
             .with_context(|| format!("cannot start Git in {}", cwd.display()))?;
@@ -73,6 +81,17 @@ impl SystemGit {
         }
         Ok(output)
     }
+
+    fn origin_url(&self, cwd: &Path, push: bool) -> Result<String> {
+        let mut args = vec!["remote", "get-url"];
+        if push {
+            args.push("--push");
+        }
+        args.push("origin");
+        Ok(String::from_utf8(self.run(cwd, &args)?.stdout)?
+            .trim()
+            .to_owned())
+    }
 }
 
 impl GitWrap for SystemGit {
@@ -80,9 +99,15 @@ impl GitWrap for SystemGit {
         "cli"
     }
 
+    fn check_remote(&self, cwd: &Path, url: &str) -> Result<()> {
+        let args = ["ls-remote", "--", url];
+        self.run_with_remote(cwd, &args, Some(url))?;
+        Ok(())
+    }
+
     fn clone_repo(&self, url: &str, dest: &Path, branch: Option<&str>) -> Result<()> {
         let parent = dest.parent().context("clone destination has no parent")?;
-        let mut command = self.command(parent)?;
+        let mut command = self.command(parent, Some(url))?;
         command.arg("clone");
         if let Some(branch) = branch {
             command.args(["--branch", branch]);
@@ -99,12 +124,17 @@ impl GitWrap for SystemGit {
     }
 
     fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()> {
-        self.run(repo_dir, &["pull", "--rebase", "origin", branch])?;
+        let url = self.origin_url(repo_dir, false)?;
+        self.run_with_remote(
+            repo_dir,
+            &["pull", "--rebase", "origin", branch],
+            Some(&url),
+        )?;
         Ok(())
     }
 
     fn has_changes(&self, repo_dir: &Path, rel_path: Option<&Path>) -> Result<bool> {
-        let mut command = self.command(repo_dir)?;
+        let mut command = self.command(repo_dir, None)?;
         command.args(["status", "--porcelain", "--untracked-files=all"]);
         if let Some(path) = rel_path {
             command.arg("--").arg(path);
@@ -127,7 +157,7 @@ impl GitWrap for SystemGit {
         commit_msg: &str,
         branch: &str,
     ) -> Result<()> {
-        let mut add = self.command(repo_dir)?;
+        let mut add = self.command(repo_dir, None)?;
         add.args(["add", "--all", "--"]);
         if rel_paths.is_empty() {
             add.arg(".");
@@ -146,12 +176,13 @@ impl GitWrap for SystemGit {
         if !staged.stdout.is_empty() {
             self.run(repo_dir, &["commit", "-m", commit_msg])?;
         }
-        self.run(repo_dir, &["push", "origin", branch])?;
+        let url = self.origin_url(repo_dir, true)?;
+        self.run_with_remote(repo_dir, &["push", "origin", branch], Some(&url))?;
         Ok(())
     }
 
     fn set_origin(&self, repo_dir: &Path, url: &str) -> Result<()> {
-        let mut probe = self.command(repo_dir)?;
+        let mut probe = self.command(repo_dir, None)?;
         let exists = probe
             .args(["remote", "get-url", "origin"])
             .output()?

@@ -1022,5 +1022,6 @@ dependencies = [
  "rpassword",
  "serde",
  "toml",
+ "url",
  "which",
 ]

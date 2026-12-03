@@ -102,6 +102,14 @@ impl GitWrap for EmbeddedGit {
         "embedded"
     }
 
+    fn check_remote(&self, _cwd: &Path, url: &str) -> Result<()> {
+        let mut remote = git2::Remote::create_detached(url)?;
+        let connection =
+            remote.connect_auth(git2::Direction::Fetch, Some(self.callbacks()), None)?;
+        connection.list()?;
+        Ok(())
+    }
+
     fn clone_repo(&self, url: &str, dest: &Path, branch: Option<&str>) -> Result<()> {
         let mut builder = RepoBuilder::new();
         builder.fetch_options(self.fetch_options());

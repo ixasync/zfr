@@ -3,6 +3,7 @@ mod cli;
 mod config;
 mod download;
 mod runner;
+mod setup;
 mod types;
 mod vcs;
 mod workspace;

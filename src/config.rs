@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use toml::{Table, Value};
 
+use crate::vcs::gitw::AuthConfig;
+
 pub struct Config {
     pub root: PathBuf,
 }
@@ -51,20 +53,30 @@ impl Config {
         Ok(file)
     }
 
-    pub fn workspace_settings(&self) -> Result<(Option<String>, Option<String>), String> {
+    pub fn workspace_settings(&self) -> Result<(Option<String>, AuthConfig), String> {
         let table = self.read_table()?;
-        let workspace = table.get("workspace").and_then(Value::as_table);
-        let repo = workspace
-            .and_then(|table| table.get("repo"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_owned);
-        let token = workspace
-            .and_then(|table| table.get("token"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-        Ok((repo, token))
+        let Some(workspace) = table.get("workspace") else {
+            return Ok((None, AuthConfig::default()));
+        };
+        let workspace = workspace
+            .as_table()
+            .ok_or("[workspace] must be a TOML table")?;
+        let field = |key| {
+            workspace
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+        };
+        Ok((
+            field("repo"),
+            AuthConfig {
+                username: field("username"),
+                token: field("token"),
+                ssh_key_path: field("ssh_key_path").map(PathBuf::from),
+                ..Default::default()
+            },
+        ))
     }
 
     pub fn force_embedded_git(&self) -> Result<bool, String> {
@@ -80,7 +92,7 @@ impl Config {
             == Some("embedded"))
     }
 
-    pub fn save_workspace(&self, repo: &str, token: Option<&str>) -> Result<(), String> {
+    pub fn save_workspace(&self, repo: &str, auth: &AuthConfig) -> Result<(), String> {
         let mut table = self.read_table()?;
         let workspace = table
             .entry("workspace".to_owned())
@@ -88,12 +100,20 @@ impl Config {
             .as_table_mut()
             .ok_or("[workspace] must be a TOML table")?;
         workspace.insert("repo".to_owned(), Value::String(repo.to_owned()));
-        match token {
-            Some(token) if !token.is_empty() => {
-                workspace.insert("token".to_owned(), Value::String(token.to_owned()));
-            }
-            _ => {
-                workspace.remove("token");
+        let ssh_key_path = auth
+            .ssh_key_path
+            .as_ref()
+            .map(|path| path.to_str().ok_or("SSH key path is not valid UTF-8"))
+            .transpose()?;
+        for (key, value) in [
+            ("username", auth.username.as_deref()),
+            ("token", auth.token.as_deref()),
+            ("ssh_key_path", ssh_key_path),
+        ] {
+            if let Some(value) = value {
+                workspace.insert(key.to_owned(), Value::String(value.to_owned()));
+            } else {
+                workspace.remove(key);
             }
         }
         let text =
@@ -101,33 +121,33 @@ impl Config {
         let temporary = self
             .root
             .join(format!("config.toml.{}.tmp", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|e| format!("cannot stage config: {e}"))?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("cannot protect config: {e}"))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        file.write_all(text.as_bytes())
-            .map_err(|e| format!("cannot write config: {e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("cannot sync config: {e}"))?;
+        let mut file = options
+            .open(&temporary)
+            .map_err(|e| format!("cannot stage config: {e}"))?;
+        let staged = (|| {
+            #[cfg(windows)]
+            protect_windows_config(&temporary)?;
+            file.write_all(text.as_bytes())
+                .map_err(|e| format!("cannot write config: {e}"))?;
+            file.sync_all()
+                .map_err(|e| format!("cannot sync config: {e}"))
+        })();
         drop(file);
-        let path = self.root.join("config.toml");
-        let backup = self
-            .root
-            .join(format!("config.toml.{}.bak", std::process::id()));
-        fs::rename(&path, &backup).map_err(|e| format!("cannot back up config: {e}"))?;
-        if let Err(error) = fs::rename(&temporary, &path) {
-            let _ = fs::rename(&backup, &path);
-            return Err(format!("cannot install config: {error}"));
+        let installed = staged.and_then(|()| {
+            fs::rename(&temporary, self.root.join("config.toml"))
+                .map_err(|error| format!("cannot install config: {error}"))
+        });
+        if installed.is_err() {
+            let _ = fs::remove_file(&temporary);
         }
-        let _ = fs::remove_file(backup);
-        Ok(())
+        installed
     }
 
     fn read_table(&self) -> Result<Table, String> {
@@ -139,4 +159,30 @@ impl Config {
         }
         toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))
     }
+}
+
+#[cfg(windows)]
+fn protect_windows_config(path: &std::path::Path) -> Result<(), String> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$path = $env:ZFR_STAGED_CONFIG_PATH
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = Get-Acl -LiteralPath $path
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($rule in $acl.Access) { $acl.RemoveAccessRuleSpecific($rule) }
+$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+Set-Acl -LiteralPath $path -AclObject $acl
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("ZFR_STAGED_CONFIG_PATH", path)
+        .output()
+        .map_err(|error| format!("cannot protect config: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot protect config: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
 }
