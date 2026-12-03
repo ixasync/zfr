@@ -20,6 +20,13 @@ impl SystemGit {
     fn command(&self, cwd: &Path, url: Option<&str>) -> Result<Command> {
         let mut command = Command::new(&self.git_bin);
         command.current_dir(cwd);
+        #[cfg(windows)]
+        command.env("LC_ALL", "C.UTF-8").args([
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "i18n.commitEncoding=utf-8",
+        ]);
         if let Some(token) =
             self.auth.token.as_deref().filter(|token| {
                 !token.is_empty() && url.is_some_and(|url| url.starts_with("https://"))
@@ -151,6 +158,9 @@ impl GitWrap for SystemGit {
         let parent = dest.parent().context("clone destination has no parent")?;
         let mut command = self.command(parent, Some(url))?;
         command.args(["clone", "--progress"]);
+        for &(key, value) in super::sanitize::CONFIG {
+            command.arg("--config").arg(format!("{key}={value}"));
+        }
         if let Some(branch) = branch {
             command.args(["--branch", branch]);
         }
@@ -159,6 +169,7 @@ impl GitWrap for SystemGit {
     }
 
     fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()> {
+        self.ensure_repo_config(repo_dir)?;
         let url = self.origin_url(repo_dir, false)?;
         self.run_with_remote(
             repo_dir,
@@ -191,9 +202,12 @@ impl GitWrap for SystemGit {
         rel_paths: &[&Path],
         commit_msg: &str,
         branch: &str,
+        mark_executable: bool,
     ) -> Result<()> {
+        self.ensure_repo_config(repo_dir)?;
+        let scripts = super::sanitize::prepare(repo_dir, rel_paths, mark_executable)?;
         let mut add = self.command(repo_dir, None)?;
-        add.args(["add", "--all", "--"]);
+        add.args(["--literal-pathspecs", "add", "--all", "--"]);
         if rel_paths.is_empty() {
             add.arg(".");
         } else {
@@ -207,9 +221,44 @@ impl GitWrap for SystemGit {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+        for script in scripts {
+            let output = self
+                .command(repo_dir, None)?
+                .args(["update-index", "--chmod=+x", "--"])
+                .arg(script)
+                .output()?;
+            if !output.status.success() {
+                bail!(
+                    "git update-index failed ({}): {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
         let staged = self.run(repo_dir, &["diff", "--cached", "--name-only"])?;
         if !staged.stdout.is_empty() {
-            self.run(repo_dir, &["commit", "-m", commit_msg])?;
+            // 通过标准输入发送 UTF-8 字节，避免 Windows 命令行编码影响提交说明。
+            let mut child = self
+                .command(repo_dir, None)?
+                .args(["commit", "-F", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let written = child
+                .stdin
+                .take()
+                .context("missing Git commit stdin")?
+                .write_all(commit_msg.as_bytes());
+            let output = child.wait_with_output()?;
+            if !output.status.success() {
+                bail!(
+                    "git commit failed ({}): {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            written?;
         }
         let url = self.origin_url(repo_dir, true)?;
         self.run_with_remote(repo_dir, &["push", "origin", branch], Some(&url))?;

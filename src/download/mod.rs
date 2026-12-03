@@ -18,6 +18,7 @@ pub fn prepare_workspace(
     };
     if workspace.join(".git").exists() {
         return crate::progress::report("Updating workspace origin", gitwrap.name(), || {
+            gitwrap.ensure_repo_config(&workspace)?;
             gitwrap.set_origin(&workspace, repo)?;
             set_identity(&workspace)
         })
@@ -72,7 +73,9 @@ pub fn sync_workspace(config: &Config, operation: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot read branch: {error:#}"))?;
     match operation {
         "pull" => gitwrap.pull_rebase(&workspace, &branch),
-        "push" => gitwrap.add_commit_push(&workspace, &[], "Update workspace scripts", &branch),
+        "push" => {
+            gitwrap.add_commit_push(&workspace, &[], "Update workspace scripts", &branch, true)
+        }
         _ => return Err(format!("unsupported Git operation: {operation}")),
     }
     .map_err(|error| format!("{} {operation} failed: {error:#}", gitwrap.name()))

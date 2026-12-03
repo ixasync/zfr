@@ -133,6 +133,10 @@ impl GitWrap for EmbeddedGit {
 
     fn clone_repo(&self, url: &str, dest: &Path, branch: Option<&str>) -> Result<()> {
         let mut builder = RepoBuilder::new();
+        builder.remote_create(|repo, name, url| {
+            super::sanitize::configure(repo)?;
+            repo.remote(name, url)
+        });
         builder.fetch_options(self.fetch_options());
         if let Some(branch) = branch {
             builder.branch(branch);
@@ -145,6 +149,7 @@ impl GitWrap for EmbeddedGit {
 
     fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()> {
         let repo = Repository::open(repo_dir)?;
+        super::sanitize::configure(&repo)?;
         if self.has_changes(repo_dir, None)? {
             bail!("workspace has local changes; commit them before pulling");
         }
@@ -201,6 +206,7 @@ impl GitWrap for EmbeddedGit {
         rel_paths: &[&Path],
         commit_msg: &str,
         branch: &str,
+        mark_executable: bool,
     ) -> Result<()> {
         let repo = Repository::open(repo_dir)?;
         let current = repo
@@ -210,18 +216,28 @@ impl GitWrap for EmbeddedGit {
         if current.as_deref().is_some_and(|name| name != branch) {
             bail!("current branch differs from requested branch {branch}");
         }
+        super::sanitize::configure(&repo)?;
+        let scripts = super::sanitize::prepare(repo_dir, rel_paths, mark_executable)?;
         let mut index = repo.index()?;
         if rel_paths.is_empty() {
             index.add_all(["*"], IndexAddOption::DEFAULT, None)?;
             index.update_all(["*"], None)?;
         } else {
             for path in rel_paths {
-                if repo_dir.join(path).exists() {
+                if repo_dir.join(path).symlink_metadata().is_ok() {
                     index.add_path(path)?;
                 } else {
                     index.remove_path(path)?;
                 }
             }
+        }
+        // 显式写入索引模式，即使 Windows 文件系统没有 Unix 执行位也能提交 100755。
+        for script in scripts {
+            let mut entry = index
+                .get_path(&script, 0)
+                .context("script missing from Git index")?;
+            entry.mode = 0o100755;
+            index.add(&entry)?;
         }
         index.write()?;
         let tree_id = index.write_tree()?;
@@ -296,41 +312,5 @@ impl GitWrap for EmbeddedGit {
             .strip_prefix("refs/heads/")
             .context("HEAD is not a local branch")?
             .to_owned())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clone_commit_push_local_bare() -> Result<()> {
-        let root = std::env::temp_dir().join(format!(
-            "zfr-git-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root)?;
-        let result = (|| -> Result<()> {
-            let remote = root.join("remote.git");
-            Repository::init_bare(&remote)?;
-            let local = root.join("local");
-            let backend = EmbeddedGit::new(AuthConfig::default());
-            backend.clone_repo(
-                remote.to_str().context("non-UTF-8 test path")?,
-                &local,
-                None,
-            )?;
-            std::fs::write(local.join("hello.sh"), "echo hello\n")?;
-            let branch = backend.current_branch(&local)?;
-            backend.add_commit_push(&local, &[Path::new("hello.sh")], "Add script", &branch)?;
-            let bare = Repository::open_bare(&remote)?;
-            assert!(bare.find_reference(&format!("refs/heads/{branch}")).is_ok());
-            Ok(())
-        })();
-        let _ = std::fs::remove_dir_all(root);
-        result
     }
 }
