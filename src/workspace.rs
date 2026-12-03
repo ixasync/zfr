@@ -67,11 +67,6 @@ fn install_tool(
                 return Err(format!("tool already exists: {}", destination.display()));
             };
             target.push(name);
-            match fs::symlink_metadata(&target) {
-                Ok(_) => return Err(format!("tool entry already exists: {}", target.display())),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("cannot inspect {}: {e}", target.display())),
-            }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot inspect {}: {e}", destination.display())),
