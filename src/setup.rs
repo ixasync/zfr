@@ -15,16 +15,17 @@ enum Authentication {
 
 pub fn ensure_workspace(config: &Config, reconfigure: bool, prepare: bool) -> Result<(), String> {
     let _lock = config.lock()?;
-    let (repo, auth) = config.workspace_settings()?;
-    match repo {
+    let settings = config.workspace_settings()?;
+    match settings.repo {
         Some(repo) if !reconfigure => {
             if prepare && !config.workspace().join(".git").exists() {
-                let git = create_git_wrap(config.force_embedded_git()?, auth);
-                download::prepare_workspace(config, &repo, git.as_ref())?;
+                let git = create_git_wrap(config.force_embedded_git()?, settings.auth);
+                let identity = settings.email.as_deref().map(commit_identity).transpose()?;
+                download::prepare_workspace(config, &repo, git.as_ref(), identity)?;
             }
             Ok(())
         }
-        repo => configure(config, repo.as_deref(), &auth),
+        repo => configure(config, repo.as_deref(), &settings.auth),
     }
 }
 
@@ -38,6 +39,13 @@ fn configure(
         "We recommend using a new, empty Git repository to manage and sync your scripts and tools."
     );
     let (repo, authentication) = prompt_repository(current_repo)?;
+    let (email, name) = loop {
+        let email = prompt("Git account email for workspace commits: ")?;
+        match commit_identity(&email) {
+            Ok((name, _)) => break (email.clone(), name.to_owned()),
+            Err(message) => eprintln!("{message}"),
+        }
+    };
     let auth = match authentication {
         Authentication::Ssh => configure_ssh()?,
         Authentication::Https => configure_https(
@@ -57,10 +65,25 @@ fn configure(
             git.name()
         )
     })?;
-    download::prepare_workspace(config, &repo, git.as_ref())?;
-    config.save_workspace(&repo, &auth)?;
+    download::prepare_workspace(config, &repo, git.as_ref(), Some((&name, &email)))?;
+    config.save_workspace(&repo, &email, &auth)?;
     println!("Workspace ready at {}", config.workspace().display());
     Ok(())
+}
+
+fn commit_identity(email: &str) -> Result<(&str, &str), String> {
+    if let Some((name, domain)) = email.split_once('@') {
+        if !name.is_empty()
+            && !domain.is_empty()
+            && !domain.contains('@')
+            && !email
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>'))
+        {
+            return Ok((name, email));
+        }
+    }
+    Err("Enter a valid Git account email, such as alex@example.com.".into())
 }
 
 fn prompt_repository(current: Option<&str>) -> Result<(String, Authentication), String> {

@@ -269,6 +269,15 @@ impl GitWrap for EmbeddedGit {
         Ok(())
     }
 
+    fn set_identity(&self, repo_dir: &Path, name: &str, email: &str) -> Result<()> {
+        let mut local = Repository::open(repo_dir)?
+            .config()?
+            .open_level(git2::ConfigLevel::Local)?;
+        local.set_str("user.name", name)?;
+        local.set_str("user.email", email)?;
+        Ok(())
+    }
+
     fn set_origin(&self, repo_dir: &Path, url: &str) -> Result<()> {
         let repo = Repository::open(repo_dir)?;
         if repo.find_remote("origin").is_ok() {

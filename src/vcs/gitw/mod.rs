@@ -27,6 +27,7 @@ pub trait GitWrap {
         commit_msg: &str,
         branch: &str,
     ) -> Result<()>;
+    fn set_identity(&self, repo_dir: &Path, name: &str, email: &str) -> Result<()>;
     fn set_origin(&self, repo_dir: &Path, url: &str) -> Result<()>;
     fn current_branch(&self, repo_dir: &Path) -> Result<String>;
 }

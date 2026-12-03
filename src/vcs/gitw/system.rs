@@ -216,6 +216,12 @@ impl GitWrap for SystemGit {
         Ok(())
     }
 
+    fn set_identity(&self, repo_dir: &Path, name: &str, email: &str) -> Result<()> {
+        self.run(repo_dir, &["config", "--local", "user.name", name])?;
+        self.run(repo_dir, &["config", "--local", "user.email", email])?;
+        Ok(())
+    }
+
     fn set_origin(&self, repo_dir: &Path, url: &str) -> Result<()> {
         let mut probe = self.command(repo_dir, None)?;
         let exists = probe

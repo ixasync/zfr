@@ -3,11 +3,23 @@ use std::fs;
 use crate::config::Config;
 use crate::vcs::gitw::{GitWrap, create_git_wrap};
 
-pub fn prepare_workspace(config: &Config, repo: &str, gitwrap: &dyn GitWrap) -> Result<(), String> {
+pub fn prepare_workspace(
+    config: &Config,
+    repo: &str,
+    gitwrap: &dyn GitWrap,
+    identity: Option<(&str, &str)>,
+) -> Result<(), String> {
     let workspace = config.workspace();
+    let set_identity = |directory: &std::path::Path| -> anyhow::Result<()> {
+        if let Some((name, email)) = identity {
+            gitwrap.set_identity(directory, name, email)?;
+        }
+        Ok(())
+    };
     if workspace.join(".git").exists() {
         return crate::progress::report("Updating workspace origin", gitwrap.name(), || {
-            gitwrap.set_origin(&workspace, repo)
+            gitwrap.set_origin(&workspace, repo)?;
+            set_identity(&workspace)
         })
         .map_err(|error| error.to_string());
     }
@@ -29,7 +41,8 @@ pub fn prepare_workspace(config: &Config, repo: &str, gitwrap: &dyn GitWrap) -> 
         ));
     }
     if let Err(error) = crate::progress::report("Cloning workspace", gitwrap.name(), || {
-        gitwrap.clone_repo(repo, &temporary, None)
+        gitwrap.clone_repo(repo, &temporary, None)?;
+        set_identity(&temporary)
     }) {
         let _ = fs::remove_dir_all(&temporary);
         return Err(format!("{} clone failed: {error:#}", gitwrap.name()));
@@ -45,13 +58,15 @@ pub fn prepare_workspace(config: &Config, repo: &str, gitwrap: &dyn GitWrap) -> 
 
 pub fn sync_workspace(config: &Config, operation: &str) -> Result<(), String> {
     let _lock = config.lock()?;
-    let (repo, auth) = config.workspace_settings()?;
-    repo.ok_or("configure a personal repository with zfr config first")?;
+    let settings = config.workspace_settings()?;
+    settings
+        .repo
+        .ok_or("configure a personal repository with zfr config first")?;
     let workspace = config.workspace();
     if !workspace.join(".git").exists() {
         return Err("workspace is not a Git repository; run zfr config".into());
     }
-    let gitwrap = create_git_wrap(config.force_embedded_git()?, auth);
+    let gitwrap = create_git_wrap(config.force_embedded_git()?, settings.auth);
     let branch = gitwrap
         .current_branch(&workspace)
         .map_err(|error| format!("cannot read branch: {error:#}"))?;

@@ -11,6 +11,13 @@ pub struct Config {
     pub root: PathBuf,
 }
 
+#[derive(Default)]
+pub struct WorkspaceSettings {
+    pub repo: Option<String>,
+    pub email: Option<String>,
+    pub auth: AuthConfig,
+}
+
 impl Config {
     pub fn ensure() -> Result<Self, String> {
         let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -53,10 +60,10 @@ impl Config {
         Ok(file)
     }
 
-    pub fn workspace_settings(&self) -> Result<(Option<String>, AuthConfig), String> {
+    pub fn workspace_settings(&self) -> Result<WorkspaceSettings, String> {
         let table = self.read_table()?;
         let Some(workspace) = table.get("workspace") else {
-            return Ok((None, AuthConfig::default()));
+            return Ok(WorkspaceSettings::default());
         };
         let workspace = workspace
             .as_table()
@@ -68,15 +75,16 @@ impl Config {
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned)
         };
-        Ok((
-            field("repo"),
-            AuthConfig {
+        Ok(WorkspaceSettings {
+            repo: field("repo"),
+            email: field("email"),
+            auth: AuthConfig {
                 username: field("username"),
                 token: field("token"),
                 ssh_key_path: field("ssh_key_path").map(PathBuf::from),
                 ..Default::default()
             },
-        ))
+        })
     }
 
     pub fn force_embedded_git(&self) -> Result<bool, String> {
@@ -92,7 +100,7 @@ impl Config {
             == Some("embedded"))
     }
 
-    pub fn save_workspace(&self, repo: &str, auth: &AuthConfig) -> Result<(), String> {
+    pub fn save_workspace(&self, repo: &str, email: &str, auth: &AuthConfig) -> Result<(), String> {
         let mut table = self.read_table()?;
         let workspace = table
             .entry("workspace".to_owned())
@@ -100,6 +108,7 @@ impl Config {
             .as_table_mut()
             .ok_or("[workspace] must be a TOML table")?;
         workspace.insert("repo".to_owned(), Value::String(repo.to_owned()));
+        workspace.insert("email".to_owned(), Value::String(email.to_owned()));
         let ssh_key_path = auth
             .ssh_key_path
             .as_ref()
