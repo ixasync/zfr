@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 mod embedded;
@@ -46,12 +46,114 @@ pub fn create_git_wrap(force_embedded: bool, auth_config: AuthConfig) -> Box<dyn
     Box::new(embedded::EmbeddedGit::new(auth_config))
 }
 
+pub fn commit_tool(root: &Path, installed: &Path, alias: &str) -> Result<()> {
+    let repo = git2::Repository::open(root)?;
+    ensure!(
+        repo.state() == git2::RepositoryState::Clean,
+        "finish the pending Git operation first"
+    );
+    let mut index = repo.index()?;
+    let selected = installed.strip_prefix(root)?;
+    sanitize::validate_selection(&index, &[selected])?;
+    let parent = match repo.head() {
+        Ok(head) => Some(head.peel_to_commit()?),
+        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) => return Err(error.into()),
+    };
+    // Build the commit from HEAD so unrelated staged changes stay in the index.
+    let mut snapshot = git2::Index::new()?;
+    if let Some(parent) = &parent {
+        snapshot.read_tree(&parent.tree()?)?;
+    }
+    let mut pending = vec![installed.to_owned()];
+    while let Some(path) = pending.pop() {
+        if path.symlink_metadata()?.is_dir() {
+            for item in std::fs::read_dir(path)? {
+                pending.push(item?.path());
+            }
+            continue;
+        }
+        let relative = path.strip_prefix(root)?;
+        #[cfg(unix)]
+        if sanitize::script_path(relative) {
+            use std::os::unix::fs::PermissionsExt;
+            let permissions = path.metadata()?.permissions();
+            if permissions.mode() & 0o100 == 0 {
+                let mode = permissions.mode() | ((permissions.mode() & 0o444) >> 2) | 0o100;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+            }
+        }
+        index.add_path(relative)?;
+        let mut entry = index
+            .get_path(relative, 0)
+            .context("missing imported file in index")?;
+        if sanitize::script_path(relative) && entry.mode == 0o100644 {
+            entry.mode = 0o100755;
+            index.add(&entry)?;
+        }
+        snapshot.add(&entry)?;
+    }
+    let tree = repo.find_tree(snapshot.write_tree_to(&repo)?)?;
+    if parent
+        .as_ref()
+        .is_none_or(|commit| commit.tree_id() != tree.id())
+    {
+        let signature = repo.signature()?;
+        let parents: Vec<_> = parent.iter().collect();
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            &format!("Update {alias}"),
+            &tree,
+            &parents,
+        )?;
+    }
+    index.write()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::Context;
     use git2::Repository;
     use std::fs;
+
+    #[test]
+    fn importing_a_script_commits_only_its_changes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = Repository::init(root.path())?;
+        let mut config = repo.config()?;
+        config.set_str("user.name", "tester")?;
+        config.set_str("user.email", "tester@local")?;
+        let staged = Path::new("other.txt");
+        fs::write(root.path().join(staged), "unrelated")?;
+        let mut index = repo.index()?;
+        index.add_path(staged)?;
+        index.write()?;
+
+        let tool = root.path().join("test/showme");
+        fs::create_dir_all(&tool)?;
+        let script = tool.join("run.ps1");
+        fs::write(&script, "echo first")?;
+        commit_tool(root.path(), &script, "test/showme")?;
+        let first = repo.head()?.peel_to_commit()?;
+        assert!(first.tree()?.get_path(staged).is_err());
+        assert!(repo.index()?.get_path(staged, 0).is_some());
+        commit_tool(root.path(), &script, "test/showme")?;
+        assert_eq!(repo.head()?.target(), Some(first.id()));
+        fs::write(&script, "echo second")?;
+        commit_tool(root.path(), &script, "test/showme")?;
+        let second = repo.head()?.peel_to_commit()?;
+        assert_eq!(second.parent_id(0)?, first.id());
+        let blob = second
+            .tree()?
+            .get_path(Path::new("test/showme/run.ps1"))?
+            .id();
+        assert_eq!(repo.find_blob(blob)?.content(), b"echo second");
+        Ok(())
+    }
 
     fn verify_push(backend: &dyn GitWrap, selected: &[&Path]) -> Result<()> {
         let dir = tempfile::tempdir()?;

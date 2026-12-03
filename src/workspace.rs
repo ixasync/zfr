@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{config::Config, types::Tool};
 
-const RESERVED: &[&str] = &[
-    "add", "config", "push", "pull", "mount", "sync", "clean", "update",
-];
+const RESERVED: &[&str] = &["add", "config", "mount", "sync", "clean", "update"];
 const ENTRIES: &[&str] = &["run", "run.exe", "run.sh", "run.ps1", "run.bat", "run.py"];
 
 pub fn is_reserved(name: &str) -> bool {
@@ -88,14 +86,17 @@ fn install_tool(
             return Ok(if existed {
                 AddOutcome::Overwritten(target)
             } else {
-                AddOutcome::Added(destination.to_owned())
+                AddOutcome::Added(target)
             });
         }
     } else {
         copy_directory(source, temporary)?;
     }
     fs::rename(temporary, destination).map_err(|e| format!("cannot install tool: {e}"))?;
-    Ok(AddOutcome::Added(destination.to_owned()))
+    Ok(AddOutcome::Added(match entry {
+        Some(name) => destination.join(name),
+        None => destination.to_owned(),
+    }))
 }
 
 pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {

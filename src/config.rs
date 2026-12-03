@@ -87,6 +87,28 @@ impl Config {
         })
     }
 
+    pub fn external_repositories(&self) -> Result<Vec<String>, String> {
+        let table = self.read_table()?;
+        let entries = table
+            .get("externals")
+            .or_else(|| table.get("workspace")?.get("externals"));
+        let Some(entries) = entries else {
+            return Ok(Vec::new());
+        };
+        let mut repos = Vec::new();
+        for entry in entries.as_array().ok_or("externals must be an array")? {
+            let repo = entry
+                .as_str()
+                .or_else(|| entry.get("repo")?.as_str())
+                .filter(|repo| !repo.trim().is_empty())
+                .ok_or("each external tool needs a repository URL")?;
+            if !repos.iter().any(|existing| existing == repo) {
+                repos.push(repo.to_owned());
+            }
+        }
+        Ok(repos)
+    }
+
     pub fn force_embedded_git(&self) -> Result<bool, String> {
         if std::env::var("ZFR_GIT_BACKEND").is_ok_and(|value| value == "embedded") {
             return Ok(true);

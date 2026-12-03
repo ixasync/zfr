@@ -155,6 +155,17 @@ impl GitWrap for EmbeddedGit {
             bail!("current branch {current} differs from requested branch {branch}");
         }
         let mut remote = repo.find_remote("origin")?;
+        {
+            let connection =
+                remote.connect_auth(git2::Direction::Fetch, Some(self.callbacks()), None)?;
+            if !connection
+                .list()?
+                .iter()
+                .any(|head| head.name().starts_with("refs/heads/"))
+            {
+                return Ok(());
+            }
+        }
         remote.fetch(&[branch], Some(&mut self.fetch_options()), None)?;
         let mut fetched_id = None;
         repo.fetchhead_foreach(|name, _, oid, _| {

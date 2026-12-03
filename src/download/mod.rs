@@ -1,3 +1,5 @@
+pub mod client;
+
 use std::fs;
 
 use crate::config::Config;
@@ -57,26 +59,70 @@ pub fn prepare_workspace(
     Ok(())
 }
 
-pub fn sync_workspace(config: &Config, operation: &str) -> Result<(), String> {
+pub fn update(config: &Config) -> Result<(), String> {
     let _lock = config.lock()?;
     let settings = config.workspace_settings()?;
-    settings
-        .repo
-        .ok_or("configure a personal repository with zfr config first")?;
+    let externals = config.external_repositories()?;
+    let git = create_git_wrap(config.force_embedded_git()?, settings.auth);
     let workspace = config.workspace();
-    if !workspace.join(".git").exists() {
-        return Err("workspace is not a Git repository; run zfr config".into());
+    crate::progress::report("Updating workspace", git.name(), || {
+        let branch = git.current_branch(&workspace)?;
+        git.pull_rebase(&workspace, &branch)
+    })
+    .map_err(|error| format!("workspace update failed: {error:#}"))?;
+
+    for url in externals {
+        crate::progress::report("Updating external tool repository", "git", || {
+            update_external(&config.cache(), &url)
+        })
+        .map_err(|error| format!("external repository update failed for {url}: {error:#}"))?;
     }
-    let gitwrap = create_git_wrap(config.force_embedded_git()?, settings.auth);
-    let branch = gitwrap
-        .current_branch(&workspace)
-        .map_err(|error| format!("cannot read branch: {error:#}"))?;
-    match operation {
-        "pull" => gitwrap.pull_rebase(&workspace, &branch),
-        "push" => {
-            gitwrap.add_commit_push(&workspace, &[], "Update workspace scripts", &branch, true)
-        }
-        _ => return Err(format!("unsupported Git operation: {operation}")),
+    Ok(())
+}
+
+fn update_external(cache: &std::path::Path, url: &str) -> anyhow::Result<()> {
+    // External repositories have their own cache and never use workspace credentials.
+    let root = cache.join("repositories");
+    fs::create_dir_all(&root)?;
+    let key = git2::Oid::hash_object(git2::ObjectType::Blob, url.as_bytes())?;
+    let destination = root.join(key.to_string());
+    if !destination.exists() {
+        let staged = tempfile::tempdir_in(&root)?;
+        drop(git2::Repository::clone(url, staged.path())?);
+        fs::rename(staged.path(), destination)?;
+        return Ok(());
     }
-    .map_err(|error| format!("{} {operation} failed: {error:#}", gitwrap.name()))
+    let repo = git2::Repository::open(&destination)?;
+    let head = repo.head()?;
+    let branch = head
+        .shorthand()
+        .filter(|_| head.is_branch())
+        .ok_or_else(|| anyhow::anyhow!("external repository has no checked-out branch"))?;
+    let mut remote = repo.find_remote("origin")?;
+    anyhow::ensure!(
+        remote.url() == Some(url),
+        "external cache origin differs from configured URL"
+    );
+    let tracking = format!("refs/remotes/origin/{branch}");
+    let refspec = format!("+refs/heads/{branch}:{tracking}");
+    remote.fetch(&[refspec.as_str()], None, None)?;
+    let fetched = repo.find_reference(&tracking)?.peel_to_commit()?;
+    let old = head.peel_to_commit()?;
+    if old.id() != fetched.id() {
+        anyhow::ensure!(
+            repo.graph_descendant_of(fetched.id(), old.id())?,
+            "external repository history diverged"
+        );
+        repo.checkout_tree(
+            fetched.as_object(),
+            Some(git2::build::CheckoutBuilder::new().safe()),
+        )?;
+        repo.reference(
+            &format!("refs/heads/{branch}"),
+            fetched.id(),
+            true,
+            "update external tool",
+        )?;
+    }
+    Ok(())
 }

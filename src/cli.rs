@@ -22,18 +22,26 @@ struct Cli {
 enum Commands {
     /// Set or change the personal Git repository and authentication
     Config,
-    /// Add a local script or tool directory to the workspace
+    /// Import a script or tool directory and commit it locally
     Add {
         local_path: PathBuf,
         alias: Option<String>,
     },
-    /// Pull updates from the personal tool repository
-    Pull,
-    /// Commit and push local workspace changes
-    Push,
+    /// Update the workspace repository and external tools
+    Update {
+        #[command(subcommand)]
+        target: Option<UpdateTarget>,
+    },
     /// Search or run a tool by category and action
     #[command(external_subcommand)]
     Tool(Vec<String>),
+}
+
+#[derive(Subcommand)]
+enum UpdateTarget {
+    /// Update the installed zfr executable
+    #[command(name = "self")]
+    Client,
 }
 
 pub fn run() -> Result<(), String> {
@@ -56,6 +64,14 @@ pub fn run() -> Result<(), String> {
     }
 
     let config = Config::ensure()?;
+    if matches!(
+        &cli.command,
+        Some(Commands::Update {
+            target: Some(UpdateTarget::Client)
+        })
+    ) {
+        return download::client::update(&config);
+    }
     let reconfigure = matches!(&cli.command, Some(Commands::Config));
     setup::ensure_workspace(&config, reconfigure, true)?;
     if reconfigure {
@@ -67,7 +83,16 @@ pub fn run() -> Result<(), String> {
                 Some(alias) => alias.clone(),
                 None => prompt_alias()?,
             };
-            match workspace::add(&config, local_path, &alias)? {
+            let _lock = config.lock()?;
+            let outcome = workspace::add(&config, local_path, &alias)?;
+            let path = match &outcome {
+                workspace::AddOutcome::Added(path) | workspace::AddOutcome::Overwritten(path) => {
+                    path
+                }
+            };
+            crate::vcs::gitw::commit_tool(&config.workspace(), path, &alias)
+                .map_err(|error| format!("script imported but local commit failed: {error:#}"))?;
+            match outcome {
                 workspace::AddOutcome::Added(path) => println!("Added {}", path.display()),
                 workspace::AddOutcome::Overwritten(path) => {
                     println!(
@@ -78,8 +103,7 @@ pub fn run() -> Result<(), String> {
             }
             return Ok(());
         }
-        Some(Commands::Pull) => return download::sync_workspace(&config, "pull"),
-        Some(Commands::Push) => return download::sync_workspace(&config, "push"),
+        Some(Commands::Update { target: None }) => return download::update(&config),
         _ => {}
     }
     let args = match cli.command {

@@ -83,7 +83,7 @@ pub(super) fn configure(repo: &Repository) -> Result<(), git2::Error> {
     Ok(())
 }
 
-fn script_path(path: &Path) -> bool {
+pub(super) fn script_path(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "run")
         || path
             .extension()
