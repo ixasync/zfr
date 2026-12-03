@@ -67,8 +67,15 @@ pub fn run() -> Result<(), String> {
                 Some(alias) => alias.clone(),
                 None => prompt_alias()?,
             };
-            let destination = workspace::add(&config, local_path, &alias)?;
-            println!("Added {}", destination.display());
+            match workspace::add(&config, local_path, &alias)? {
+                workspace::AddOutcome::Added(path) => println!("Added {}", path.display()),
+                workspace::AddOutcome::Overwritten(path) => {
+                    println!(
+                        "Script already existed and was overwritten: {}",
+                        path.display()
+                    );
+                }
+            }
             return Ok(());
         }
         Some(Commands::Pull) => return download::sync_workspace(&config, "pull"),

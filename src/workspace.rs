@@ -12,7 +12,12 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name.to_ascii_lowercase().as_str())
 }
 
-pub fn add(config: &Config, source: &Path, alias: &str) -> Result<PathBuf, String> {
+pub enum AddOutcome {
+    Added(PathBuf),
+    Overwritten(PathBuf),
+}
+
+pub fn add(config: &Config, source: &Path, alias: &str) -> Result<AddOutcome, String> {
     let (category, action) = alias
         .split_once('/')
         .ok_or("tool name must be category/action")?;
@@ -47,11 +52,9 @@ pub fn add(config: &Config, source: &Path, alias: &str) -> Result<PathBuf, Strin
         }
     }
     fs::create_dir(&temporary).map_err(|e| format!("cannot stage tool: {e}"))?;
-    if let Err(error) = install_tool(source, entry, &temporary, &destination) {
+    install_tool(source, entry, &temporary, &destination).inspect_err(|_| {
         let _ = fs::remove_dir_all(&temporary);
-        return Err(error);
-    }
-    Ok(destination)
+    })
 }
 
 fn install_tool(
@@ -59,7 +62,7 @@ fn install_tool(
     entry: Option<&str>,
     temporary: &Path,
     destination: &Path,
-) -> Result<(), String> {
+) -> Result<AddOutcome, String> {
     let mut target = destination.to_path_buf();
     match fs::symlink_metadata(destination) {
         Ok(metadata) => {
@@ -75,14 +78,24 @@ fn install_tool(
         let staged = temporary.join(name);
         fs::copy(source, &staged).map_err(|e| format!("cannot copy tool: {e}"))?;
         if target != destination {
+            let existed = match fs::symlink_metadata(&target) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(format!("cannot inspect {}: {e}", target.display())),
+            };
             fs::rename(staged, &target).map_err(|e| format!("cannot install tool entry: {e}"))?;
             let _ = fs::remove_dir(temporary);
-            return Ok(());
+            return Ok(if existed {
+                AddOutcome::Overwritten(target)
+            } else {
+                AddOutcome::Added(destination.to_owned())
+            });
         }
     } else {
         copy_directory(source, temporary)?;
     }
-    fs::rename(temporary, destination).map_err(|e| format!("cannot install tool: {e}"))
+    fs::rename(temporary, destination).map_err(|e| format!("cannot install tool: {e}"))?;
+    Ok(AddOutcome::Added(destination.to_owned()))
 }
 
 pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {
