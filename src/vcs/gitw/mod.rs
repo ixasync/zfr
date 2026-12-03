@@ -30,11 +30,11 @@ pub trait GitWrap {
     fn current_branch(&self, repo_dir: &Path) -> Result<String>;
 }
 
-pub fn create_git_backend(force_embedded: bool, auth_config: AuthConfig) -> Box<dyn GitWrap> {
+pub fn create_git_wrap(force_embedded: bool, auth_config: AuthConfig) -> Box<dyn GitWrap> {
     if !force_embedded {
         if let Ok(git_bin) = which::which("git") {
-            return Box::new(cli::SystemGitBackend::new(git_bin, auth_config));
+            return Box::new(cli::SystemGit::new(git_bin, auth_config));
         }
     }
-    Box::new(embedded::EmbeddedGitBackend::new(auth_config))
+    Box::new(embedded::EmbeddedGit::new(auth_config))
 }

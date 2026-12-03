@@ -9,11 +9,11 @@ use git2::{
 
 use super::{AuthConfig, GitWrap};
 
-pub(super) struct EmbeddedGitBackend {
+pub(super) struct EmbeddedGit {
     auth: AuthConfig,
 }
 
-impl EmbeddedGitBackend {
+impl EmbeddedGit {
     pub(super) fn new(auth: AuthConfig) -> Self {
         Self { auth }
     }
@@ -97,7 +97,7 @@ fn default_ssh_key() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-impl GitWrap for EmbeddedGitBackend {
+impl GitWrap for EmbeddedGit {
     fn name(&self) -> &'static str {
         "embedded"
     }
@@ -279,7 +279,7 @@ mod tests {
             let remote = root.join("remote.git");
             Repository::init_bare(&remote)?;
             let local = root.join("local");
-            let backend = EmbeddedGitBackend::new(AuthConfig::default());
+            let backend = EmbeddedGit::new(AuthConfig::default());
             backend.clone_repo(
                 remote.to_str().context("non-UTF-8 test path")?,
                 &local,
