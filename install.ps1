@@ -1,12 +1,12 @@
-# In a checkout, run the debug build: .\install.ps1 --dev [zfr arguments...]
+# In a checkout, build, install, and run locally: .\install.ps1 --dev [zfr arguments...]
 $ErrorActionPreference = 'Stop'
 $binary = $null
+$dev = $false
 if ($args.Count -gt 0) {
     switch -Regex ($args[0]) {
         '^--?dev$' {
             $toolArgs = @($args | Select-Object -Skip 1)
-            & cargo run --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') -- @toolArgs
-            exit $LASTEXITCODE
+            $dev = $true
         }
         '^--?binary$' {
             if ($args.Count -ne 2 -or !(Test-Path -LiteralPath $args[1] -PathType Leaf)) {
@@ -23,7 +23,16 @@ $installDir = Join-Path $env:USERPROFILE '.zfr\self'
 $destination = Join-Path $installDir 'zfr.exe'
 $stage = Join-Path $installDir ("zfr-{0}.tmp" -f [guid]::NewGuid())
 try {
-    if ($binary) {
+    if ($dev) {
+        $buildRoot = "$stage.build"
+        try {
+            & cargo install --debug --locked --no-track --path $PSScriptRoot --root $buildRoot --bin zfr
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            [IO.File]::Move((Join-Path $buildRoot 'bin\zfr.exe'), $stage)
+        } finally {
+            if (Test-Path -LiteralPath $buildRoot) { Remove-Item -LiteralPath $buildRoot -Recurse -Force }
+        }
+    } elseif ($binary) {
         Copy-Item -LiteralPath $binary -Destination $stage
     } else {
         $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
@@ -56,3 +65,7 @@ if (($env:Path -split ';') -notcontains $installDir) {
     $env:Path = "$installDir;$env:Path"
 }
 Write-Output "Installed $destination."
+if ($dev) {
+    & $destination @toolArgs
+    exit $LASTEXITCODE
+}
