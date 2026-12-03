@@ -176,7 +176,7 @@ pub fn run() -> Result<(), String> {
         if tools.is_empty() {
             println!("No tools found in {}", config.workspace().display());
         } else {
-            show(&tools.iter().collect::<Vec<_>>());
+            show(&tools.iter().collect::<Vec<_>>(), "-");
         }
         return Ok(());
     }
@@ -196,7 +196,7 @@ pub fn run() -> Result<(), String> {
         if category.is_empty() {
             println!("No tools in {name}");
         } else {
-            show(&category);
+            show(&category, " ");
         }
         return Ok(());
     }
@@ -208,7 +208,7 @@ pub fn run() -> Result<(), String> {
     if matches.is_empty() {
         return Err(format!("no tool matches: {query}"));
     }
-    show(&matches);
+    show(&matches, " ");
     Ok(())
 }
 
@@ -238,12 +238,15 @@ fn initialize_after_display() -> Result<(), String> {
     setup::ensure_workspace(&Config::ensure()?, false, false)
 }
 
-fn show(tools: &[&Tool]) {
+fn show(tools: &[&Tool], separator: &str) {
     for tool in tools {
         if tool.description.is_empty() {
-            println!("{} {}", tool.category, tool.action);
+            println!("{}{separator}{}", tool.category, tool.action);
         } else {
-            println!("{} {}  {}", tool.category, tool.action, tool.description);
+            println!(
+                "{}{separator}{}  {}",
+                tool.category, tool.action, tool.description
+            );
         }
     }
 }
