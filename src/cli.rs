@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     about = "ZFR — Zero Friction & Recall",
+    after_help = "Run a tool with zfr <category> <action> or zfr <category>-<action>.",
     version,
     disable_version_flag = true
 )]
@@ -186,20 +187,21 @@ pub fn run() -> Result<(), String> {
     {
         return runner::run(&config, &args[0], &args[1], &args[2..]);
     }
-    let category: Vec<_> = tools
-        .iter()
-        .filter(|tool| tool.category == args[0])
-        .collect();
-    if args.len() == 1 && config.workspace().join(&args[0]).is_dir() {
+    let name = &args[0];
+    if config.workspace().join(name).is_dir() {
+        if let Some(action) = args.get(1) {
+            return Err(format!("unknown tool: {name} {action}"));
+        }
+        let category: Vec<_> = tools.iter().filter(|tool| tool.category == *name).collect();
         if category.is_empty() {
-            println!("No tools in {}", args[0]);
+            println!("No tools in {name}");
         } else {
             show(&category);
         }
         return Ok(());
     }
-    if args.len() >= 2 && config.workspace().join(&args[0]).is_dir() {
-        return Err(format!("unknown tool: {} {}", args[0], args[1]));
+    if let Some(tool) = hyphenated_tool(&tools, name)? {
+        return runner::run(&config, &tool.category, &tool.action, &args[1..]);
     }
     let query = args.join(" ").to_lowercase();
     let matches = ai::search(&tools, &query);
@@ -208,6 +210,27 @@ pub fn run() -> Result<(), String> {
     }
     show(&matches);
     Ok(())
+}
+
+fn hyphenated_tool<'a>(tools: &'a [Tool], name: &str) -> Result<Option<&'a Tool>, String> {
+    let mut matches = tools.iter().filter(|tool| {
+        name.strip_prefix(tool.category.as_str())
+            .and_then(|suffix| suffix.strip_prefix('-'))
+            == Some(tool.action.as_str())
+    });
+    let first = matches.next();
+    if let (Some(first), Some(second)) = (first, matches.next()) {
+        let choices = [first, second]
+            .into_iter()
+            .chain(matches)
+            .map(|tool| format!("zfr {} {}", tool.category, tool.action))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "ambiguous tool name '{name}'; use one of: {choices}"
+        ));
+    }
+    Ok(first)
 }
 
 fn initialize_after_display() -> Result<(), String> {
@@ -227,4 +250,26 @@ fn show(tools: &[&Tool]) {
 
 fn prompt_alias() -> Result<String, String> {
     setup::prompt("Category or category/action: ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hyphenated_names_match_whole_commands_and_detect_collisions() {
+        let tools = [("dev", "show-me"), ("dev-show", "me")].map(|(category, action)| Tool {
+            category: category.into(),
+            action: action.into(),
+            description: String::new(),
+        });
+        assert!(hyphenated_tool(&tools, "dev-show").unwrap().is_none());
+        let found = hyphenated_tool(&tools[..1], "dev-show-me")
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.action, "show-me");
+        let error = hyphenated_tool(&tools, "dev-show-me").err().unwrap();
+        assert!(error.contains("zfr dev show-me"));
+        assert!(error.contains("zfr dev-show me"));
+    }
 }
