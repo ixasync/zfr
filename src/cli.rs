@@ -27,9 +27,9 @@ enum Commands {
         local_path: PathBuf,
         alias: Option<String>,
     },
-    /// Fast-forward the personal tool repository
+    /// Pull updates from the personal tool repository
     Pull,
-    /// Push committed changes from the personal tool repository
+    /// Commit and push local workspace changes
     Push,
     /// Search or run a tool by category and action
     #[command(external_subcommand)]

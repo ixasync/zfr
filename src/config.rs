@@ -67,6 +67,19 @@ impl Config {
         Ok((repo, token))
     }
 
+    pub fn force_embedded_git(&self) -> Result<bool, String> {
+        if std::env::var("ZFR_GIT_BACKEND").is_ok_and(|value| value == "embedded") {
+            return Ok(true);
+        }
+        let table = self.read_table()?;
+        Ok(table
+            .get("workspace")
+            .and_then(Value::as_table)
+            .and_then(|workspace| workspace.get("git_backend"))
+            .and_then(Value::as_str)
+            == Some("embedded"))
+    }
+
     pub fn save_workspace(&self, repo: &str, token: Option<&str>) -> Result<(), String> {
         let mut table = self.read_table()?;
         let workspace = table

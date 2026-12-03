@@ -2,6 +2,7 @@ mod ai;
 mod cli;
 mod config;
 mod download;
+mod git_backend;
 mod runner;
 mod types;
 mod workspace;

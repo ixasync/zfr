@@ -1,0 +1,172 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use anyhow::{Context, Result, bail};
+
+use super::{AuthConfig, GitBackend};
+
+pub struct CliGitBackend {
+    git_bin: PathBuf,
+    auth: AuthConfig,
+}
+
+impl CliGitBackend {
+    pub fn new(git_bin: PathBuf, auth: AuthConfig) -> Self {
+        Self { git_bin, auth }
+    }
+
+    fn command(&self, cwd: &Path) -> Result<Command> {
+        let mut command = Command::new(&self.git_bin);
+        command.current_dir(cwd);
+        if let Some(token) = self.auth.token.as_deref().filter(|token| !token.is_empty()) {
+            let helper_dir = dirs::home_dir()
+                .context("cannot find home directory for Git credentials")?
+                .join(".zfr/self");
+            fs::create_dir_all(&helper_dir)?;
+            let helper = helper_dir.join(if cfg!(windows) {
+                "git-askpass.cmd"
+            } else {
+                "git-askpass.sh"
+            });
+            let username = self.auth.username.as_deref().unwrap_or("x-access-token");
+            if cfg!(windows) {
+                fs::write(
+                    &helper,
+                    "@echo off\r\nset \"ZFR_GIT_PROMPT=%~1\"\r\npowershell.exe -NoProfile -Command \"if ($env:ZFR_GIT_PROMPT -match 'Username') { [Console]::Out.Write($env:ZFR_GIT_USERNAME) } else { [Console]::Out.Write($env:ZFR_GIT_TOKEN) }\"\r\n",
+                )?;
+            } else {
+                fs::write(
+                    &helper,
+                    "#!/bin/sh\ncase \"$1\" in\n  *Username*|*username*) printf '%s\\n' \"$ZFR_GIT_USERNAME\" ;;\n  *) printf '%s\\n' \"$ZFR_GIT_TOKEN\" ;;\nesac\n",
+                )?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
+                }
+            }
+            command
+                .arg("-c")
+                .arg("credential.helper=")
+                .env("GIT_ASKPASS", helper)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("ZFR_GIT_USERNAME", username)
+                .env("ZFR_GIT_TOKEN", token);
+        }
+        Ok(command)
+    }
+
+    fn run(&self, cwd: &Path, args: &[&str]) -> Result<Output> {
+        let output = self
+            .command(cwd)?
+            .args(args)
+            .output()
+            .with_context(|| format!("cannot start Git in {}", cwd.display()))?;
+        if !output.status.success() {
+            bail!(
+                "git {} failed ({}): {}",
+                args.first().copied().unwrap_or(""),
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(output)
+    }
+}
+
+impl GitBackend for CliGitBackend {
+    fn name(&self) -> &'static str {
+        "cli"
+    }
+
+    fn clone_repo(&self, url: &str, dest: &Path, branch: Option<&str>) -> Result<()> {
+        let parent = dest.parent().context("clone destination has no parent")?;
+        let mut command = self.command(parent)?;
+        command.arg("clone");
+        if let Some(branch) = branch {
+            command.args(["--branch", branch]);
+        }
+        let output = command.arg("--").arg(url).arg(dest).output()?;
+        if !output.status.success() {
+            bail!(
+                "git clone failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
+
+    fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()> {
+        self.run(repo_dir, &["pull", "--rebase", "origin", branch])?;
+        Ok(())
+    }
+
+    fn has_changes(&self, repo_dir: &Path, rel_path: Option<&Path>) -> Result<bool> {
+        let mut command = self.command(repo_dir)?;
+        command.args(["status", "--porcelain", "--untracked-files=all"]);
+        if let Some(path) = rel_path {
+            command.arg("--").arg(path);
+        }
+        let output = command.output()?;
+        if !output.status.success() {
+            bail!(
+                "git status failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(!output.stdout.is_empty())
+    }
+
+    fn add_commit_push(
+        &self,
+        repo_dir: &Path,
+        rel_paths: &[&Path],
+        commit_msg: &str,
+        branch: &str,
+    ) -> Result<()> {
+        let mut add = self.command(repo_dir)?;
+        add.args(["add", "--all", "--"]);
+        if rel_paths.is_empty() {
+            add.arg(".");
+        } else {
+            add.args(rel_paths);
+        }
+        let output = add.output()?;
+        if !output.status.success() {
+            bail!(
+                "git add failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let staged = self.run(repo_dir, &["diff", "--cached", "--name-only"])?;
+        if !staged.stdout.is_empty() {
+            self.run(repo_dir, &["commit", "-m", commit_msg])?;
+        }
+        self.run(repo_dir, &["push", "origin", branch])?;
+        Ok(())
+    }
+
+    fn set_origin(&self, repo_dir: &Path, url: &str) -> Result<()> {
+        let mut probe = self.command(repo_dir)?;
+        let exists = probe
+            .args(["remote", "get-url", "origin"])
+            .output()?
+            .status
+            .success();
+        if exists {
+            self.run(repo_dir, &["remote", "set-url", "origin", url])?;
+        } else {
+            self.run(repo_dir, &["remote", "add", "origin", url])?;
+        }
+        Ok(())
+    }
+
+    fn current_branch(&self, repo_dir: &Path) -> Result<String> {
+        let output = self.run(repo_dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    }
+}

@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow = "1.0"
 clap = { version = "4.6.10", features = ["derive"] }
+dirs = "5.0"
+git2 = { version = "0.19", features = ["vendored-libgit2", "vendored-openssl"] }
 rpassword = "7.5.5"
+serde = { version = "1.0", features = ["derive"] }
 toml = "1.2.3"
+which = "7.0"
