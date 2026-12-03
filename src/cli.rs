@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
-    about = "Find and run tools from your personal workspace",
+    about = "ZFR — Zero Friction & Recall",
     version,
     disable_version_flag = true
 )]

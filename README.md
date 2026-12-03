@@ -1,4 +1,4 @@
-# zfr
+# ZFR — Zero Friction & Recall
 
 Keep the scripts you write once and need again months later. zfr gives each script a short command, lets you find it by keyword, and syncs your tools across machines through your own Git repository.
 
