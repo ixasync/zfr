@@ -1,20 +1,20 @@
-# In a checkout, run the debug build: .\install.ps1 -Dev [zfr arguments...]
+# In a checkout, run the debug build: .\install.ps1 --dev [zfr arguments...]
 $ErrorActionPreference = 'Stop'
 $binary = $null
 if ($args.Count -gt 0) {
-    switch ($args[0]) {
-        '-Dev' {
+    switch -Regex ($args[0]) {
+        '^--?dev$' {
             $toolArgs = @($args | Select-Object -Skip 1)
             & cargo run --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') -- @toolArgs
             exit $LASTEXITCODE
         }
-        '-Binary' {
+        '^--?binary$' {
             if ($args.Count -ne 2 -or !(Test-Path -LiteralPath $args[1] -PathType Leaf)) {
-                throw 'Usage: install.ps1 -Binary FILE'
+                throw 'Usage: install.ps1 --binary FILE'
             }
             $binary = $args[1]
         }
-        default { throw 'Usage: install.ps1 [-Binary FILE | -Dev [zfr arguments...]]' }
+        default { throw 'Usage: install.ps1 [--binary FILE | --dev [zfr arguments...]]' }
     }
 }
 
