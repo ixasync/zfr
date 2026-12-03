@@ -7,14 +7,14 @@ use git2::{
     build::{CheckoutBuilder, RepoBuilder},
 };
 
-use super::{AuthConfig, GitBackend};
+use super::{AuthConfig, GitWrap};
 
-pub struct EmbeddedGitBackend {
+pub(super) struct EmbeddedGitBackend {
     auth: AuthConfig,
 }
 
 impl EmbeddedGitBackend {
-    pub fn new(auth: AuthConfig) -> Self {
+    pub(super) fn new(auth: AuthConfig) -> Self {
         Self { auth }
     }
 
@@ -97,7 +97,7 @@ fn default_ssh_key() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-impl GitBackend for EmbeddedGitBackend {
+impl GitWrap for EmbeddedGitBackend {
     fn name(&self) -> &'static str {
         "embedded"
     }

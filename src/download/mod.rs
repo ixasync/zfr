@@ -1,10 +1,10 @@
 use std::fs;
 
 use crate::config::Config;
-use crate::vcs::gitw::{AuthConfig, GitWrap};
+use crate::vcs::gitw::{AuthConfig, create_git_backend};
 
 pub fn prepare_workspace(config: &Config, repo: &str, token: Option<&str>) -> Result<(), String> {
-    let gitwrap = GitWrap::new(
+    let gitwrap = create_git_backend(
         config.force_embedded_git()?,
         AuthConfig {
             token: token.map(str::to_owned),
@@ -55,7 +55,7 @@ pub fn sync_workspace(config: &Config, operation: &str) -> Result<(), String> {
     if !workspace.join(".git").exists() {
         return Err("workspace is not a Git repository; run zfr config".into());
     }
-    let gitwrap = GitWrap::new(
+    let gitwrap = create_git_backend(
         config.force_embedded_git()?,
         AuthConfig {
             token,

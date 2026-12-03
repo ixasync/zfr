@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 
 use anyhow::{Context, Result, bail};
 
-use super::{AuthConfig, GitBackend};
+use super::{AuthConfig, GitWrap};
 
 pub(super) struct SystemGitBackend {
     git_bin: PathBuf,
@@ -12,7 +12,7 @@ pub(super) struct SystemGitBackend {
 }
 
 impl SystemGitBackend {
-    pub fn new(git_bin: PathBuf, auth: AuthConfig) -> Self {
+    pub(super) fn new(git_bin: PathBuf, auth: AuthConfig) -> Self {
         Self { git_bin, auth }
     }
 
@@ -75,7 +75,7 @@ impl SystemGitBackend {
     }
 }
 
-impl GitBackend for SystemGitBackend {
+impl GitWrap for SystemGitBackend {
     fn name(&self) -> &'static str {
         "cli"
     }
