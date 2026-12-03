@@ -11,15 +11,13 @@ The installer downloads the binary for your platform from the latest GitHub Rele
 **Windows · PowerShell**
 
 ```powershell
-$installer = Join-Path $env:TEMP 'zfr-install.ps1'
-Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/ixasync/zfr/main/install.ps1 -OutFile $installer -ErrorAction Stop
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
+irm https://raw.githubusercontent.com/ixasync/zfr/main/install.ps1 | iex
 ```
 
 **macOS and Linux**
 
 ```sh
-installer=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/ixasync/zfr/main/install.sh -o "$installer" && sh "$installer"
+curl -fsSL https://raw.githubusercontent.com/ixasync/zfr/main/install.sh | sh
 ```
 
 Open a new terminal and run `zfr config`. Enter the SSH or HTTPS URL of your personal tools repository and follow the authentication prompts. An empty repository works for your first setup.
