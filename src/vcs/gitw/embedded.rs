@@ -84,7 +84,26 @@ impl EmbeddedGit {
 
     fn fetch_options(&self) -> FetchOptions<'_> {
         let mut options = FetchOptions::new();
-        options.remote_callbacks(self.callbacks());
+        let mut callbacks = self.callbacks();
+        let mut last = None::<std::time::Instant>;
+        let mut finished = false;
+        callbacks.transfer_progress(move |stats| {
+            let total = stats.total_objects();
+            let received = stats.received_objects();
+            if total > 0
+                && !finished
+                && (received == total || last.is_none_or(|time| time.elapsed().as_secs() >= 1))
+            {
+                eprintln!(
+                    "Received {received}/{total} objects ({} bytes).",
+                    stats.received_bytes()
+                );
+                last = Some(std::time::Instant::now());
+                finished = received == total;
+            }
+            true
+        });
+        options.remote_callbacks(callbacks);
         options
     }
 }
@@ -104,9 +123,11 @@ impl GitWrap for EmbeddedGit {
 
     fn check_remote(&self, _cwd: &Path, url: &str) -> Result<()> {
         let mut remote = git2::Remote::create_detached(url)?;
+        eprintln!("Connecting to the remote with libgit2...");
         let connection =
             remote.connect_auth(git2::Direction::Fetch, Some(self.callbacks()), None)?;
-        connection.list()?;
+        let refs = connection.list()?.len();
+        eprintln!("Remote advertised {refs} references.");
         Ok(())
     }
 

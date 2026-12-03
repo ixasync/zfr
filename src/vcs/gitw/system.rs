@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -82,6 +83,44 @@ impl SystemGit {
         Ok(output)
     }
 
+    fn run_visible(command: &mut Command, operation: &str) -> Result<Output> {
+        eprintln!("Running git {operation}...");
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stream = child.stderr.take().context("cannot read Git stderr")?;
+        let (output, diagnostics) = std::thread::scope(|scope| -> Result<_> {
+            let reader = scope.spawn(move || -> io::Result<Vec<u8>> {
+                let mut diagnostics = Vec::new();
+                let mut buffer = [0; 8192];
+                loop {
+                    let count = stream.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    let chunk = &buffer[..count];
+                    let _ = io::stderr().write_all(chunk);
+                    diagnostics.extend_from_slice(chunk);
+                }
+                Ok(diagnostics)
+            });
+            let output = child.wait_with_output()?;
+            let diagnostics = reader
+                .join()
+                .map_err(|_| anyhow::anyhow!("Git output reader stopped"))??;
+            Ok((output, diagnostics))
+        })?;
+        if !output.status.success() {
+            bail!(
+                "git {operation} failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&diagnostics)
+            );
+        }
+        Ok(output)
+    }
+
     fn origin_url(&self, cwd: &Path, push: bool) -> Result<String> {
         let mut args = vec!["remote", "get-url"];
         if push {
@@ -101,25 +140,21 @@ impl GitWrap for SystemGit {
 
     fn check_remote(&self, cwd: &Path, url: &str) -> Result<()> {
         let args = ["ls-remote", "--", url];
-        self.run_with_remote(cwd, &args, Some(url))?;
+        let mut command = self.command(cwd, Some(url))?;
+        let result = Self::run_visible(command.args(args), "ls-remote")?;
+        let refs = result.stdout.iter().filter(|&&byte| byte == b'\n').count();
+        eprintln!("Remote advertised {refs} references.");
         Ok(())
     }
 
     fn clone_repo(&self, url: &str, dest: &Path, branch: Option<&str>) -> Result<()> {
         let parent = dest.parent().context("clone destination has no parent")?;
         let mut command = self.command(parent, Some(url))?;
-        command.arg("clone");
+        command.args(["clone", "--progress"]);
         if let Some(branch) = branch {
             command.args(["--branch", branch]);
         }
-        let output = command.arg("--").arg(url).arg(dest).output()?;
-        if !output.status.success() {
-            bail!(
-                "git clone failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
+        Self::run_visible(command.arg("--").arg(url).arg(dest), "clone")?;
         Ok(())
     }
 
