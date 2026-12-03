@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 
-# In a checkout, build, install, and run locally: ./install.sh --dev [zfr arguments...]
+# In a checkout, install a local debug build: ./install.sh --dev
 dev=false
 binary=''
 case ${1-} in
     --dev)
-        shift
+        [ "$#" -eq 1 ] || { echo 'Usage: install.sh --dev' >&2; exit 2; }
         project_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
         dev=true
         ;;
@@ -16,13 +16,14 @@ case ${1-} in
         ;;
     '') ;;
     *)
-        echo 'Usage: install.sh [--binary FILE | --dev [zfr arguments...]]' >&2
+        echo 'Usage: install.sh [--binary FILE | --dev]' >&2
         exit 2
         ;;
 esac
 
-install_dir="$HOME/.zfr/self"
-mkdir -p "$install_dir"
+root_dir="$HOME/.zfr"
+install_dir="$root_dir/self"
+mkdir -p "$install_dir" "$root_dir/workspace" "$root_dir/cache" "$root_dir/ai"
 stage=$(mktemp -d "$install_dir/.install.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -78,8 +79,4 @@ configure_path() {
     done
 }
 configure_path
-printf 'Installed %s/zfr. Open a new terminal to use zfr.\n' "$install_dir"
-if [ "$dev" = true ]; then
-    export PATH="$install_dir:$PATH"
-    "$install_dir/zfr" "$@"
-fi
+printf 'Installed %s/zfr. Open a new terminal and run zfr -h.\n' "$install_dir"

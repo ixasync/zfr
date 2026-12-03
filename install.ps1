@@ -1,11 +1,11 @@
-# In a checkout, build, install, and run locally: .\install.ps1 --dev [zfr arguments...]
+# In a checkout, install a local debug build: .\install.ps1 --dev
 $ErrorActionPreference = 'Stop'
 $binary = $null
 $dev = $false
 if ($args.Count -gt 0) {
     switch -Regex ($args[0]) {
         '^--?dev$' {
-            $toolArgs = @($args | Select-Object -Skip 1)
+            if ($args.Count -ne 1) { throw 'Usage: install.ps1 --dev' }
             $dev = $true
         }
         '^--?binary$' {
@@ -14,12 +14,15 @@ if ($args.Count -gt 0) {
             }
             $binary = $args[1]
         }
-        default { throw 'Usage: install.ps1 [--binary FILE | --dev [zfr arguments...]]' }
+        default { throw 'Usage: install.ps1 [--binary FILE | --dev]' }
     }
 }
 
-$installDir = Join-Path $env:USERPROFILE '.zfr\self'
-[IO.Directory]::CreateDirectory($installDir) | Out-Null
+$rootDir = Join-Path $env:USERPROFILE '.zfr'
+$installDir = Join-Path $rootDir 'self'
+foreach ($name in 'self', 'workspace', 'cache', 'ai') {
+    [IO.Directory]::CreateDirectory((Join-Path $rootDir $name)) | Out-Null
+}
 $destination = Join-Path $installDir 'zfr.exe'
 $stage = Join-Path $installDir ("zfr-{0}.tmp" -f [guid]::NewGuid())
 try {
@@ -64,8 +67,4 @@ if (($userPath -split ';') -notcontains $installDir) {
 if (($env:Path -split ';') -notcontains $installDir) {
     $env:Path = "$installDir;$env:Path"
 }
-Write-Output "Installed $destination."
-if ($dev) {
-    & $destination @toolArgs
-    exit $LASTEXITCODE
-}
+Write-Output "Installed $destination. Run zfr -h."
