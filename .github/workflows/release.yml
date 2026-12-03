@@ -1,0 +1,93 @@
+name: Release binaries
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64 }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-arm64 }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel, tool: cargo, asset: zfr-macos-x86_64 }
+          - { target: aarch64-apple-darwin, runner: macos-15, tool: cargo, asset: zfr-macos-arm64 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64 }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm, tool: cargo, asset: zfr-windows-arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: taiki-e/install-action@cross
+        if: matrix.tool == 'cross'
+      - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1
+        with:
+          bin: zfr
+          target: ${{ matrix.target }}
+          build-tool: ${{ matrix.tool }}
+          archive: ${{ matrix.asset }}
+          locked: true
+          checksum: sha256
+          dry-run: true
+          dry-run-intended: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}.*
+          if-no-files-found: error
+
+  release:
+    name: Publish complete release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: zfr-*
+          path: dist
+          merge-multiple: true
+      - name: Verify packages and extract installer assets
+        working-directory: dist
+        shell: bash
+        run: |
+          for platform in linux macos windows; do
+            for arch in x86_64 arm64; do
+              base="zfr-$platform-$arch"
+              sha256sum --check "$base.sha256"
+              if [[ $platform == windows ]]; then
+                binary="$base.exe"
+                unzip -p "$base.zip" zfr.exe > "$binary"
+              else
+                binary="$base"
+                tar -xzOf "$base.tar.gz" zfr > "$binary"
+                chmod +x "$binary"
+              fi
+              test -s "$binary"
+              if [[ $platform == linux ]]; then
+                readelf --file-header "$binary" > /dev/null
+                headers=$(readelf --program-headers "$binary")
+                dynamic=$(readelf --dynamic "$binary")
+                if [[ $headers == *INTERP* || $dynamic == *NEEDED* ]]; then
+                  echo "::error::$binary requires a dynamic loader or shared library"
+                  exit 1
+                fi
+              fi
+              sha256sum "$binary" >> "$base.sha256"
+            done
+          done
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release create "$RELEASE_TAG" dist/* --verify-tag --title "$RELEASE_TAG" --generate-notes
