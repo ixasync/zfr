@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 mod embedded;
 mod merge;
+mod removal;
+pub use removal::prepare_removals;
 mod sanitize;
 mod system;
 

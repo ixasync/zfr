@@ -59,7 +59,7 @@ pub fn prepare_workspace(
     Ok(())
 }
 
-pub fn publish(config: &Config) -> Result<(), String> {
+pub fn publish(config: &Config, permanent_removal: Option<&str>) -> Result<(), String> {
     let _lock = config.lock()?;
     let git = create_git_wrap(
         config.force_embedded_git()?,
@@ -75,13 +75,28 @@ pub fn publish(config: &Config) -> Result<(), String> {
         })
         .map_err(|error| format!("workspace update failed: {error:#}"))?;
     if !has_commits {
+        if let Some(name) = permanent_removal {
+            return Err(format!("unknown tool: {name}"));
+        }
         println!("No commits to publish.");
         return Ok(());
     }
+    let hidden = crate::workspace::hidden_tools(config)?;
+    crate::vcs::gitw::prepare_removals(&workspace, &branch, &hidden, permanent_removal)
+        .map_err(|error| format!("cannot prepare workspace for publishing: {error:#}"))?;
     crate::progress::report("Publishing workspace", git.name(), || {
         git.push_branch(&workspace, &branch)
     })
-    .map_err(|error| format!("workspace push failed: {error:#}"))
+    .map_err(|error| format!("workspace push failed: {error:#}"))?;
+    if let Some(name) = permanent_removal {
+        // Untracked files may still supply a runnable entry after the tracked files are gone.
+        if crate::workspace::has_entry(&workspace.join(name)) {
+            crate::workspace::hide(config, name)?;
+        } else {
+            crate::workspace::unhide(config, name)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn update(config: &Config) -> Result<(), String> {

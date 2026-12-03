@@ -1,12 +1,13 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::{config::Config, types::Tool};
 
 const RESERVED: &[&str] = &[
-    "add", "config", "publish", "mount", "sync", "clean", "update",
+    "add", "config", "list", "remove", "publish", "mount", "sync", "clean", "update",
 ];
-const ENTRIES: &[&str] = &["run", "run.exe", "run.sh", "run.ps1", "run.bat", "run.py"];
+pub(crate) const ENTRIES: &[&str] = &["run", "run.exe", "run.sh", "run.ps1", "run.bat", "run.py"];
 
 pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name.to_ascii_lowercase().as_str())
@@ -135,9 +136,60 @@ fn install_tool(
     }))
 }
 
+pub fn command_name(category: &str, action: &str) -> Result<String, String> {
+    if !valid_name(category) || !valid_name(action) || is_reserved(category) {
+        return Err("expected a tool name in the form category/action".into());
+    }
+    Ok(format!("{category}/{action}"))
+}
+
+fn hidden_directory(config: &Config) -> PathBuf {
+    config.workspace().join(".git/zfr-hidden")
+}
+
+pub fn hidden_tools(config: &Config) -> Result<BTreeSet<String>, String> {
+    let entries = match fs::read_dir(hidden_directory(config)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut hidden = BTreeSet::new();
+    for entry in entries {
+        let name = entry.map_err(|e| e.to_string())?.file_name();
+        if let Some((category, action)) = name.to_str().and_then(|name| name.split_once('!')) {
+            hidden.insert(command_name(category, action)?);
+        }
+    }
+    Ok(hidden)
+}
+
+pub fn hide(config: &Config, alias: &str) -> Result<(), String> {
+    let dir = hidden_directory(config);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join(alias.replace('/', "!")), []).map_err(|e| e.to_string())
+}
+
+pub fn unhide(config: &Config, alias: &str) -> Result<(), String> {
+    match fs::remove_file(hidden_directory(config).join(alias.replace('/', "!"))) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result.map_err(|e| e.to_string()),
+    }
+}
+
+pub fn remove_local(config: &Config, alias: &str) -> Result<(), String> {
+    let _lock = config.lock()?;
+    if !has_entry(&config.workspace().join(alias)) {
+        return Err(format!("unknown tool: {alias}"));
+    }
+    hide(config, alias)?;
+    println!("Removed {alias} locally.");
+    Ok(())
+}
+
 pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {
     let workspace = config.workspace();
     let mut tools = Vec::new();
+    let hidden = hidden_tools(config)?;
     for category in
         fs::read_dir(&workspace).map_err(|e| format!("cannot scan {}: {e}", workspace.display()))?
     {
@@ -151,7 +203,10 @@ pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {
         }
         for action in fs::read_dir(category.path()).map_err(|e| e.to_string())? {
             let action = action.map_err(|e| e.to_string())?;
-            if action.file_name().to_string_lossy().starts_with('.') {
+            let action_name = action.file_name().to_string_lossy().into_owned();
+            if action_name.starts_with('.')
+                || hidden.contains(&format!("{category_name}/{action_name}"))
+            {
                 continue;
             }
             if !action.file_type().map_err(|e| e.to_string())?.is_dir()
@@ -161,7 +216,7 @@ pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {
             }
             tools.push(Tool {
                 category: category_name.clone(),
-                action: action.file_name().to_string_lossy().into_owned(),
+                action: action_name,
                 description: description(&action.path()),
             });
         }
@@ -198,7 +253,7 @@ fn entry_name(path: &Path) -> Result<&'static str, String> {
     }
 }
 
-fn has_entry(path: &Path) -> bool {
+pub(crate) fn has_entry(path: &Path) -> bool {
     ENTRIES.iter().any(|name| path.join(name).is_file())
 }
 

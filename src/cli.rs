@@ -28,6 +28,17 @@ enum Commands {
         /// Category, or category/action to choose a custom command name
         alias: Option<String>,
     },
+    /// List available workspace commands
+    List,
+    /// Remove a command locally, or publish its deletion
+    Remove {
+        /// Category or category/action
+        category: String,
+        action: Option<String>,
+        /// Update the workspace and publish the permanent deletion
+        #[arg(long)]
+        forever: bool,
+    },
     /// Update the workspace and push its local commits
     Publish,
     /// Update the workspace repository and external tools
@@ -111,6 +122,7 @@ pub fn run() -> Result<(), String> {
             };
             crate::vcs::gitw::commit_tool(&config.workspace(), path, &tool_name)
                 .map_err(|error| format!("script imported but local commit failed: {error:#}"))?;
+            workspace::unhide(&config, &tool_name)?;
             match outcome {
                 workspace::AddOutcome::Added(path) => println!("Added {}", path.display()),
                 workspace::AddOutcome::Overwritten(path) => {
@@ -122,7 +134,26 @@ pub fn run() -> Result<(), String> {
             }
             return Ok(());
         }
-        Some(Commands::Publish) => return download::publish(&config),
+        Some(Commands::Remove {
+            category,
+            action,
+            forever,
+        }) => {
+            let (category, action) = match action {
+                Some(action) => (category.as_str(), action.as_str()),
+                None => category
+                    .split_once('/')
+                    .ok_or("specify category/action or category action")?,
+            };
+            let name = workspace::command_name(category, action)?;
+            if *forever {
+                download::publish(&config, Some(&name))?;
+                println!("Permanently removed {name}.");
+                return Ok(());
+            }
+            return workspace::remove_local(&config, &name);
+        }
+        Some(Commands::Publish) => return download::publish(&config, None),
         Some(Commands::Update { target: None }) => return download::update(&config),
         _ => {}
     }
