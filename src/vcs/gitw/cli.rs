@@ -6,12 +6,12 @@ use anyhow::{Context, Result, bail};
 
 use super::{AuthConfig, GitBackend};
 
-pub(super) struct CliGitWrap {
+pub(super) struct SystemGitBackend {
     git_bin: PathBuf,
     auth: AuthConfig,
 }
 
-impl CliGitWrap {
+impl SystemGitBackend {
     pub fn new(git_bin: PathBuf, auth: AuthConfig) -> Self {
         Self { git_bin, auth }
     }
@@ -75,7 +75,7 @@ impl CliGitWrap {
     }
 }
 
-impl GitBackend for CliGitWrap {
+impl GitBackend for SystemGitBackend {
     fn name(&self) -> &'static str {
         "cli"
     }

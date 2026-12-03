@@ -83,7 +83,7 @@ impl GitWrap {
 pub fn create_git_backend(force_embedded: bool, auth_config: AuthConfig) -> Box<dyn GitBackend> {
     if !force_embedded {
         if let Ok(git_bin) = which::which("git") {
-            return Box::new(cli::CliGitWrap::new(git_bin, auth_config));
+            return Box::new(cli::SystemGitBackend::new(git_bin, auth_config));
         }
     }
     Box::new(EmbeddedGitBackend::new(auth_config))
