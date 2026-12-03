@@ -86,14 +86,30 @@ pub fn run() -> Result<(), String> {
                 Some(alias) => alias.clone(),
                 None => prompt_alias()?,
             };
+            let import = workspace::prepare_import(local_path, &alias)?;
+            println!("Run command: zfr {} {}", import.category, import.action);
+            loop {
+                match setup::prompt("Add this tool? [y/N] ")?
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "y" | "yes" => break,
+                    "" | "n" | "no" | "cancel" => {
+                        println!("Add cancelled.");
+                        return Ok(());
+                    }
+                    _ => println!("Enter y to add the tool or n to cancel."),
+                }
+            }
+            let tool_name = format!("{}/{}", import.category, import.action);
             let _lock = config.lock()?;
-            let (alias, outcome) = workspace::add(&config, local_path, &alias)?;
+            let outcome = workspace::add(&config, import)?;
             let path = match &outcome {
                 workspace::AddOutcome::Added(path) | workspace::AddOutcome::Overwritten(path) => {
                     path
                 }
             };
-            crate::vcs::gitw::commit_tool(&config.workspace(), path, &alias)
+            crate::vcs::gitw::commit_tool(&config.workspace(), path, &tool_name)
                 .map_err(|error| format!("script imported but local commit failed: {error:#}"))?;
             match outcome {
                 workspace::AddOutcome::Added(path) => println!("Added {}", path.display()),

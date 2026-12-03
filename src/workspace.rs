@@ -17,7 +17,14 @@ pub enum AddOutcome {
     Overwritten(PathBuf),
 }
 
-pub fn add(config: &Config, source: &Path, alias: &str) -> Result<(String, AddOutcome), String> {
+pub struct Import<'a> {
+    source: &'a Path,
+    pub category: &'a str,
+    pub action: &'a str,
+    entry: Option<&'static str>,
+}
+
+pub fn prepare_import<'a>(source: &'a Path, alias: &'a str) -> Result<Import<'a>, String> {
     let metadata = fs::symlink_metadata(source)
         .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
     if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
@@ -52,11 +59,26 @@ pub fn add(config: &Config, source: &Path, alias: &str) -> Result<(String, AddOu
         }
         None
     };
+    Ok(Import {
+        source,
+        category,
+        action,
+        entry,
+    })
+}
+
+pub fn add(config: &Config, import: Import<'_>) -> Result<AddOutcome, String> {
+    let Import {
+        source,
+        category,
+        action,
+        entry,
+    } = import;
     let parent = config.workspace().join(category);
     fs::create_dir_all(&parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     let destination = parent.join(action);
     let temporary = parent.join(format!(".{action}.tmp"));
-    if metadata.is_dir() {
+    if entry.is_none() {
         let source = fs::canonicalize(source).map_err(|e| e.to_string())?;
         let parent = fs::canonicalize(&parent).map_err(|e| e.to_string())?;
         if parent.starts_with(&source) {
@@ -64,10 +86,9 @@ pub fn add(config: &Config, source: &Path, alias: &str) -> Result<(String, AddOu
         }
     }
     fs::create_dir(&temporary).map_err(|e| format!("cannot stage tool: {e}"))?;
-    let outcome = install_tool(source, entry, &temporary, &destination).inspect_err(|_| {
+    install_tool(source, entry, &temporary, &destination).inspect_err(|_| {
         let _ = fs::remove_dir_all(&temporary);
-    })?;
-    Ok((format!("{category}/{action}"), outcome))
+    })
 }
 
 fn install_tool(
