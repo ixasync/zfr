@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 mod cli;
 mod embedded;
 
-pub use cli::CliGitBackend;
 pub use embedded::EmbeddedGitBackend;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -84,7 +83,7 @@ impl Gitw {
 pub fn create_git_backend(force_embedded: bool, auth_config: AuthConfig) -> Box<dyn GitBackend> {
     if !force_embedded {
         if let Ok(git_bin) = which::which("git") {
-            return Box::new(CliGitBackend::new(git_bin, auth_config));
+            return Box::new(cli::CliGitw::new(git_bin, auth_config));
         }
     }
     Box::new(EmbeddedGitBackend::new(auth_config))
