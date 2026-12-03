@@ -6,9 +6,10 @@ use crate::vcs::gitw::{GitWrap, create_git_wrap};
 pub fn prepare_workspace(config: &Config, repo: &str, gitwrap: &dyn GitWrap) -> Result<(), String> {
     let workspace = config.workspace();
     if workspace.join(".git").exists() {
-        return gitwrap
-            .set_origin(&workspace, repo)
-            .map_err(|error| error.to_string());
+        return crate::progress::report("Updating workspace origin", gitwrap.name(), || {
+            gitwrap.set_origin(&workspace, repo)
+        })
+        .map_err(|error| error.to_string());
     }
     if fs::read_dir(&workspace)
         .map_err(|error| error.to_string())?
@@ -27,7 +28,9 @@ pub fn prepare_workspace(config: &Config, repo: &str, gitwrap: &dyn GitWrap) -> 
             temporary.display()
         ));
     }
-    if let Err(error) = gitwrap.clone_repo(repo, &temporary, None) {
+    if let Err(error) = crate::progress::report("Cloning workspace", gitwrap.name(), || {
+        gitwrap.clone_repo(repo, &temporary, None)
+    }) {
         let _ = fs::remove_dir_all(&temporary);
         return Err(format!("{} clone failed: {error:#}", gitwrap.name()));
     }

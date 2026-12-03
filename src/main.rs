@@ -2,6 +2,7 @@ mod ai;
 mod cli;
 mod config;
 mod download;
+mod progress;
 mod runner;
 mod setup;
 mod types;
