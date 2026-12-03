@@ -39,12 +39,6 @@ pub fn add(config: &Config, source: &Path, alias: &str) -> Result<PathBuf, Strin
     fs::create_dir_all(&parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     let destination = parent.join(action);
     let temporary = parent.join(format!(".{action}.tmp"));
-    if fs::symlink_metadata(&destination).is_ok() || fs::symlink_metadata(&temporary).is_ok() {
-        return Err(format!(
-            "tool already exists or import is pending: {}",
-            destination.display()
-        ));
-    }
     if metadata.is_dir() {
         let source = fs::canonicalize(source).map_err(|e| e.to_string())?;
         let parent = fs::canonicalize(&parent).map_err(|e| e.to_string())?;
@@ -53,21 +47,47 @@ pub fn add(config: &Config, source: &Path, alias: &str) -> Result<PathBuf, Strin
         }
     }
     fs::create_dir(&temporary).map_err(|e| format!("cannot stage tool: {e}"))?;
-    let copied = match entry {
-        Some(entry) => fs::copy(source, temporary.join(entry))
-            .map(|_| ())
-            .map_err(|e| format!("cannot copy tool: {e}")),
-        None => copy_directory(source, &temporary),
-    };
-    if let Err(error) = copied {
+    if let Err(error) = install_tool(source, entry, &temporary, &destination) {
         let _ = fs::remove_dir_all(&temporary);
         return Err(error);
     }
-    if let Err(error) = fs::rename(&temporary, &destination) {
-        let _ = fs::remove_dir_all(&temporary);
-        return Err(format!("cannot install tool: {error}"));
-    }
     Ok(destination)
+}
+
+fn install_tool(
+    source: &Path,
+    entry: Option<&str>,
+    temporary: &Path,
+    destination: &Path,
+) -> Result<(), String> {
+    let mut target = destination.to_path_buf();
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) => {
+            let Some(name) = entry.filter(|_| metadata.is_dir() && has_entry(destination)) else {
+                return Err(format!("tool already exists: {}", destination.display()));
+            };
+            target.push(name);
+            match fs::symlink_metadata(&target) {
+                Ok(_) => return Err(format!("tool entry already exists: {}", target.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("cannot inspect {}: {e}", target.display())),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot inspect {}: {e}", destination.display())),
+    }
+    if let Some(name) = entry {
+        let staged = temporary.join(name);
+        fs::copy(source, &staged).map_err(|e| format!("cannot copy tool: {e}"))?;
+        if target != destination {
+            fs::rename(staged, &target).map_err(|e| format!("cannot install tool entry: {e}"))?;
+            let _ = fs::remove_dir(temporary);
+            return Ok(());
+        }
+    } else {
+        copy_directory(source, temporary)?;
+    }
+    fs::rename(temporary, destination).map_err(|e| format!("cannot install tool: {e}"))
 }
 
 pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {
