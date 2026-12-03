@@ -1,10 +1,10 @@
 use std::fs;
 
 use crate::config::Config;
-use crate::git_backend::{AuthConfig, create_git_backend};
+use crate::vcs::gitw::{AuthConfig, Gitw};
 
 pub fn prepare_workspace(config: &Config, repo: &str, token: Option<&str>) -> Result<(), String> {
-    let backend = create_git_backend(
+    let gitw = Gitw::new(
         config.force_embedded_git()?,
         AuthConfig {
             token: token.map(str::to_owned),
@@ -13,7 +13,7 @@ pub fn prepare_workspace(config: &Config, repo: &str, token: Option<&str>) -> Re
     );
     let workspace = config.workspace();
     if workspace.join(".git").exists() {
-        return backend
+        return gitw
             .set_origin(&workspace, repo)
             .map_err(|error| error.to_string());
     }
@@ -34,9 +34,9 @@ pub fn prepare_workspace(config: &Config, repo: &str, token: Option<&str>) -> Re
             temporary.display()
         ));
     }
-    if let Err(error) = backend.clone_repo(repo, &temporary, None) {
+    if let Err(error) = gitw.clone_repo(repo, &temporary, None) {
         let _ = fs::remove_dir_all(&temporary);
-        return Err(format!("{} clone failed: {error:#}", backend.name()));
+        return Err(format!("{} clone failed: {error:#}", gitw.name()));
     }
     fs::remove_dir(&workspace)
         .map_err(|error| format!("cannot replace empty workspace: {error}"))?;
@@ -55,20 +55,20 @@ pub fn sync_workspace(config: &Config, operation: &str) -> Result<(), String> {
     if !workspace.join(".git").exists() {
         return Err("workspace is not a Git repository; run zfr config".into());
     }
-    let backend = create_git_backend(
+    let gitw = Gitw::new(
         config.force_embedded_git()?,
         AuthConfig {
             token,
             ..Default::default()
         },
     );
-    let branch = backend
+    let branch = gitw
         .current_branch(&workspace)
         .map_err(|error| format!("cannot read branch: {error:#}"))?;
     match operation {
-        "pull" => backend.pull_rebase(&workspace, &branch),
-        "push" => backend.add_commit_push(&workspace, &[], "Update workspace scripts", &branch),
+        "pull" => gitw.pull_rebase(&workspace, &branch),
+        "push" => gitw.add_commit_push(&workspace, &[], "Update workspace scripts", &branch),
         _ => return Err(format!("unsupported Git operation: {operation}")),
     }
-    .map_err(|error| format!("{} {operation} failed: {error:#}", backend.name()))
+    .map_err(|error| format!("{} {operation} failed: {error:#}", gitw.name()))
 }
