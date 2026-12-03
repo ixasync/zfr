@@ -37,19 +37,7 @@ fn configure(
     println!(
         "We recommend using a new, empty Git repository to manage and sync your scripts and tools."
     );
-    let (mut repo, address_type) = prompt_repository(current_repo, None)?;
-    println!("{}", highlight("1. SSH key (recommended, default)"));
-    println!("2. HTTPS username and password or personal access token");
-    let authentication = loop {
-        match prompt("Authentication method [1]: ")?.as_str() {
-            "" | "1" => break Authentication::Ssh,
-            "2" => break Authentication::Https,
-            _ => eprintln!("Choose 1 for SSH or 2 for HTTPS."),
-        }
-    };
-    if address_type != authentication {
-        (repo, _) = prompt_repository(None, Some(authentication))?;
-    }
+    let (repo, authentication) = prompt_repository(current_repo)?;
     let auth = match authentication {
         Authentication::Ssh => configure_ssh()?,
         Authentication::Https => configure_https(
@@ -73,15 +61,15 @@ fn configure(
     Ok(())
 }
 
-fn prompt_repository(
-    current: Option<&str>,
-    required: Option<Authentication>,
-) -> Result<(String, Authentication), String> {
-    let label = match (current, required) {
-        (_, Some(Authentication::Ssh)) => "SSH repository URL: ".to_owned(),
-        (_, Some(Authentication::Https)) => "HTTPS repository URL: ".to_owned(),
-        (Some(repo), None) => format!("Workspace Git repository URL [{repo}]: "),
-        (None, None) => "Workspace Git repository URL: ".to_owned(),
+fn prompt_repository(current: Option<&str>) -> Result<(String, Authentication), String> {
+    println!(
+        "{}",
+        highlight("We recommend the SSH clone URL (git@host:owner/repo.git).")
+    );
+    println!("For password or token authentication, use the HTTPS clone URL.");
+    let label = match current {
+        Some(repo) => format!("Workspace Git repository URL [{repo}]: "),
+        None => "Workspace Git repository URL: ".to_owned(),
     };
     loop {
         let entered = prompt(&label)?;
@@ -91,12 +79,10 @@ fn prompt_repository(
             entered
         };
         if let Some(kind) = repository_type(&repo) {
-            if required.is_none_or(|required| kind == required) {
-                return Ok((repo, kind));
-            }
+            return Ok((repo, kind));
         }
         eprintln!(
-            "Enter a repository URL matching the selected method (git@host:owner/repo.git, ssh://git@host/owner/repo.git, or https://host/owner/repo.git)."
+            "Enter a valid Git clone URL (git@host:owner/repo.git, ssh://git@host/owner/repo.git, or https://host/owner/repo.git)."
         );
     }
 }
