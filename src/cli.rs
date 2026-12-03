@@ -25,6 +25,7 @@ enum Commands {
     /// Import a script or tool directory and commit it locally
     Add {
         local_path: PathBuf,
+        /// Category, or category/action to choose a custom command name
         alias: Option<String>,
     },
     /// Update the workspace and push its local commits
@@ -86,7 +87,7 @@ pub fn run() -> Result<(), String> {
                 None => prompt_alias()?,
             };
             let _lock = config.lock()?;
-            let outcome = workspace::add(&config, local_path, &alias)?;
+            let (alias, outcome) = workspace::add(&config, local_path, &alias)?;
             let path = match &outcome {
                 workspace::AddOutcome::Added(path) | workspace::AddOutcome::Overwritten(path) => {
                     path
@@ -178,5 +179,5 @@ fn show(tools: &[&Tool]) {
 }
 
 fn prompt_alias() -> Result<String, String> {
-    setup::prompt("Tool name (category/action): ")
+    setup::prompt("Category or category/action: ")
 }

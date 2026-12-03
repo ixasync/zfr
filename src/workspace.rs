@@ -17,20 +17,32 @@ pub enum AddOutcome {
     Overwritten(PathBuf),
 }
 
-pub fn add(config: &Config, source: &Path, alias: &str) -> Result<AddOutcome, String> {
-    let (category, action) = alias
-        .split_once('/')
-        .ok_or("tool name must be category/action")?;
-    if alias.matches('/').count() != 1 || !valid_name(category) || !valid_name(action) {
-        return Err("tool name must be category/action using letters, digits, '-' or '_'".into());
-    }
-    if is_reserved(category) {
-        return Err(format!("{category} is a reserved category name"));
-    }
+pub fn add(config: &Config, source: &Path, alias: &str) -> Result<(String, AddOutcome), String> {
     let metadata = fs::symlink_metadata(source)
         .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
     if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
         return Err("source must be a regular file or directory".into());
+    }
+    let (category, action) = match alias.split_once('/') {
+        Some(parts) => parts,
+        None => {
+            let name = if metadata.is_dir() {
+                source.file_name()
+            } else {
+                source.file_stem()
+            };
+            let action = name
+                .and_then(|name| name.to_str())
+                .filter(|name| valid_name(name))
+                .ok_or("cannot derive a command name from this path; specify category/action")?;
+            (alias, action)
+        }
+    };
+    if !valid_name(category) || !valid_name(action) {
+        return Err("category and action must use letters, digits, '-' or '_'".into());
+    }
+    if is_reserved(category) {
+        return Err(format!("{category} is a reserved category name"));
     }
     let entry = if metadata.is_file() {
         Some(entry_name(source)?)
@@ -52,9 +64,10 @@ pub fn add(config: &Config, source: &Path, alias: &str) -> Result<AddOutcome, St
         }
     }
     fs::create_dir(&temporary).map_err(|e| format!("cannot stage tool: {e}"))?;
-    install_tool(source, entry, &temporary, &destination).inspect_err(|_| {
+    let outcome = install_tool(source, entry, &temporary, &destination).inspect_err(|_| {
         let _ = fs::remove_dir_all(&temporary);
-    })
+    })?;
+    Ok((format!("{category}/{action}"), outcome))
 }
 
 fn install_tool(
