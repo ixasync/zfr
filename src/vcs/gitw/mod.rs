@@ -33,11 +33,11 @@ pub trait GitBackend {
 }
 
 /// Git 的统一入口，调用方无需关心 CLI 与内置引擎的选择。
-pub struct Gitw {
+pub struct GitWrap {
     backend: Box<dyn GitBackend>,
 }
 
-impl Gitw {
+impl GitWrap {
     pub fn new(force_embedded: bool, auth_config: AuthConfig) -> Self {
         Self {
             backend: create_git_backend(force_embedded, auth_config),
@@ -83,7 +83,7 @@ impl Gitw {
 pub fn create_git_backend(force_embedded: bool, auth_config: AuthConfig) -> Box<dyn GitBackend> {
     if !force_embedded {
         if let Ok(git_bin) = which::which("git") {
-            return Box::new(cli::CliGitw::new(git_bin, auth_config));
+            return Box::new(cli::CliGitWrap::new(git_bin, auth_config));
         }
     }
     Box::new(EmbeddedGitBackend::new(auth_config))
