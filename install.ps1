@@ -1,0 +1,58 @@
+# In a checkout, run the debug build: .\install.ps1 -Dev [zfr arguments...]
+$ErrorActionPreference = 'Stop'
+$binary = $null
+if ($args.Count -gt 0) {
+    switch ($args[0]) {
+        '-Dev' {
+            $toolArgs = @($args | Select-Object -Skip 1)
+            & cargo run --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') -- @toolArgs
+            exit $LASTEXITCODE
+        }
+        '-Binary' {
+            if ($args.Count -ne 2 -or !(Test-Path -LiteralPath $args[1] -PathType Leaf)) {
+                throw 'Usage: install.ps1 -Binary FILE'
+            }
+            $binary = $args[1]
+        }
+        default { throw 'Usage: install.ps1 [-Binary FILE | -Dev [zfr arguments...]]' }
+    }
+}
+
+$installDir = Join-Path $env:USERPROFILE '.zfr\self'
+[IO.Directory]::CreateDirectory($installDir) | Out-Null
+$destination = Join-Path $installDir 'zfr.exe'
+$stage = Join-Path $installDir ("zfr-{0}.tmp" -f [guid]::NewGuid())
+try {
+    if ($binary) {
+        Copy-Item -LiteralPath $binary -Destination $stage
+    } else {
+        $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+        $arch = switch ($machine) {
+            'AMD64' { 'x86_64' }
+            'ARM64' { 'arm64' }
+            default { throw "Unsupported CPU architecture: $machine" }
+        }
+        $url = "https://github.com/ixasync/zfr/releases/latest/download/zfr-windows-$arch.exe"
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $stage
+    }
+    if ((Get-Item -LiteralPath $stage).Length -eq 0) { throw 'The binary is empty.' }
+    if ([IO.File]::Exists($destination)) {
+        $backup = "$stage.old"
+        [IO.File]::Replace($stage, $destination, $backup)
+        Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
+    } else {
+        [IO.File]::Move($stage, $destination)
+    }
+} finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
+}
+
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (($userPath -split ';') -notcontains $installDir) {
+    $newPath = (@($installDir, $userPath) -ne '') -join ';'
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+}
+if (($env:Path -split ';') -notcontains $installDir) {
+    $env:Path = "$installDir;$env:Path"
+}
+Write-Output "Installed $destination."
