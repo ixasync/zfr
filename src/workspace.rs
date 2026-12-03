@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use crate::{config::Config, types::Tool};
 
-const RESERVED: &[&str] = &["add", "config", "mount", "sync", "clean", "update"];
+const RESERVED: &[&str] = &[
+    "add", "config", "publish", "mount", "sync", "clean", "update",
+];
 const ENTRIES: &[&str] = &["run", "run.exe", "run.sh", "run.ps1", "run.bat", "run.py"];
 
 pub fn is_reserved(name: &str) -> bool {

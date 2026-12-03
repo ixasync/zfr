@@ -27,6 +27,8 @@ enum Commands {
         local_path: PathBuf,
         alias: Option<String>,
     },
+    /// Update the workspace and push its local commits
+    Publish,
     /// Update the workspace repository and external tools
     Update {
         #[command(subcommand)]
@@ -103,6 +105,7 @@ pub fn run() -> Result<(), String> {
             }
             return Ok(());
         }
+        Some(Commands::Publish) => return download::publish(&config),
         Some(Commands::Update { target: None }) => return download::update(&config),
         _ => {}
     }

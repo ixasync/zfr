@@ -4,11 +4,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Report elapsed time while a blocking Git operation runs on the calling thread.
-pub fn report<E>(
+pub fn report<T, E>(
     stage: &str,
     engine: &str,
-    operation: impl FnOnce() -> Result<(), E>,
-) -> Result<(), E> {
+    operation: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     let started = Instant::now();
     let interval = if io::stderr().is_terminal() { 5 } else { 30 };
     let _ = writeln!(io::stderr(), "{stage} ({engine})...");

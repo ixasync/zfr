@@ -59,6 +59,31 @@ pub fn prepare_workspace(
     Ok(())
 }
 
+pub fn publish(config: &Config) -> Result<(), String> {
+    let _lock = config.lock()?;
+    let git = create_git_wrap(
+        config.force_embedded_git()?,
+        config.workspace_settings()?.auth,
+    );
+    let workspace = config.workspace();
+    let branch = git
+        .current_branch(&workspace)
+        .map_err(|error| error.to_string())?;
+    let has_commits =
+        crate::progress::report("Updating workspace before publishing", git.name(), || {
+            git.update_branch(&workspace, &branch)
+        })
+        .map_err(|error| format!("workspace update failed: {error:#}"))?;
+    if !has_commits {
+        println!("No commits to publish.");
+        return Ok(());
+    }
+    crate::progress::report("Publishing workspace", git.name(), || {
+        git.push_branch(&workspace, &branch)
+    })
+    .map_err(|error| format!("workspace push failed: {error:#}"))
+}
+
 pub fn update(config: &Config) -> Result<(), String> {
     let _lock = config.lock()?;
     let settings = config.workspace_settings()?;
@@ -67,7 +92,7 @@ pub fn update(config: &Config) -> Result<(), String> {
     let workspace = config.workspace();
     crate::progress::report("Updating workspace", git.name(), || {
         let branch = git.current_branch(&workspace)?;
-        git.pull_rebase(&workspace, &branch)
+        git.update_branch(&workspace, &branch)
     })
     .map_err(|error| format!("workspace update failed: {error:#}"))?;
 

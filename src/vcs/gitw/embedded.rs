@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use git2::{
     Cred, CredentialType, FetchOptions, IndexAddOption, PushOptions, RemoteCallbacks, Repository,
-    Signature, StatusOptions,
-    build::{CheckoutBuilder, RepoBuilder},
+    Signature, StatusOptions, build::RepoBuilder,
 };
 
 use super::{AuthConfig, GitWrap};
@@ -147,53 +146,17 @@ impl GitWrap for EmbeddedGit {
         self.ensure_repo_config(dest)
     }
 
-    fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()> {
+    fn fetch_workspace(&self, repo_dir: &Path) -> Result<()> {
         let repo = Repository::open(repo_dir)?;
-        self.ensure_repo_config(repo_dir)?;
-        let current = self.current_branch(repo_dir)?;
-        if current != branch {
-            bail!("current branch {current} differs from requested branch {branch}");
-        }
         let mut remote = repo.find_remote("origin")?;
-        {
-            let connection =
-                remote.connect_auth(git2::Direction::Fetch, Some(self.callbacks()), None)?;
-            if !connection
-                .list()?
-                .iter()
-                .any(|head| head.name().starts_with("refs/heads/"))
-            {
-                return Ok(());
-            }
-        }
-        remote.fetch(&[branch], Some(&mut self.fetch_options()), None)?;
-        let mut fetched_id = None;
-        repo.fetchhead_foreach(|name, _, oid, _| {
-            if name == format!("refs/heads/{branch}") {
-                fetched_id = Some(*oid);
-            }
-            true
-        })?;
-        let fetched =
-            repo.find_annotated_commit(fetched_id.context("branch missing from FETCH_HEAD")?)?;
-        let (analysis, _) = repo.merge_analysis(&[&fetched])?;
-        if analysis.is_up_to_date() {
-            return Ok(());
-        }
-        if analysis.is_fast_forward() || analysis.is_unborn() {
-            // 规范文件可能尚未跟踪。安全检出先检查冲突，成功后再移动分支。
-            let target = repo.find_commit(fetched.id())?;
-            repo.checkout_tree(
-                target.as_object(),
-                Some(CheckoutBuilder::new().safe().overwrite_ignored(false)),
-            )?;
-            let refname = format!("refs/heads/{branch}");
-            repo.reference(&refname, fetched.id(), true, "fast-forward origin")?;
-            return Ok(());
-        }
-        bail!(
-            "local and origin/{branch} have diverged; resolve the conflict with Git before pulling"
-        )
+        let mut options = self.fetch_options();
+        options.prune(git2::FetchPrune::On);
+        remote.fetch(
+            &["+refs/heads/*:refs/remotes/origin/*"],
+            Some(&mut options),
+            None,
+        )?;
+        Ok(())
     }
 
     fn has_changes(&self, repo_dir: &Path, rel_path: Option<&Path>) -> Result<bool> {
@@ -273,6 +236,11 @@ impl GitWrap for EmbeddedGit {
                 &parents,
             )?;
         }
+        self.push_branch(repo_dir, branch)
+    }
+
+    fn push_branch(&self, repo_dir: &Path, branch: &str) -> Result<()> {
+        let repo = Repository::open(repo_dir)?;
         let mut remote = repo.find_remote("origin")?;
         let mut callbacks = self.callbacks();
         // 服务端可在传输完成后拒绝单个引用，需显式检查回调状态。

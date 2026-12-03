@@ -170,17 +170,16 @@ impl GitWrap for SystemGit {
         self.ensure_repo_config(dest)
     }
 
-    fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()> {
-        self.ensure_repo_config(repo_dir)?;
+    fn fetch_workspace(&self, repo_dir: &Path) -> Result<()> {
         let url = self.origin_url(repo_dir, false)?;
-        let refs =
-            self.run_with_remote(repo_dir, &["ls-remote", "--heads", "origin"], Some(&url))?;
-        if refs.stdout.is_empty() {
-            return Ok(());
-        }
         self.run_with_remote(
             repo_dir,
-            &["pull", "--rebase", "origin", branch],
+            &[
+                "fetch",
+                "--prune",
+                "origin",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
             Some(&url),
         )?;
         Ok(())
@@ -272,8 +271,13 @@ impl GitWrap for SystemGit {
             }
             written?;
         }
+        self.push_branch(repo_dir, branch)
+    }
+
+    fn push_branch(&self, repo_dir: &Path, branch: &str) -> Result<()> {
         let url = self.origin_url(repo_dir, true)?;
-        self.run_with_remote(repo_dir, &["push", "origin", branch], Some(&url))?;
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        self.run_with_remote(repo_dir, &["push", "origin", &refspec], Some(&url))?;
         Ok(())
     }
 

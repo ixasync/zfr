@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 mod embedded;
+mod merge;
 mod sanitize;
 mod system;
 
@@ -19,7 +20,12 @@ pub trait GitWrap {
     fn name(&self) -> &'static str;
     fn check_remote(&self, cwd: &Path, url: &str) -> Result<()>;
     fn clone_repo(&self, url: &str, dest: &Path, branch: Option<&str>) -> Result<()>;
-    fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()>;
+    fn fetch_workspace(&self, repo_dir: &Path) -> Result<()>;
+    fn push_branch(&self, repo_dir: &Path, branch: &str) -> Result<()>;
+    fn update_branch(&self, repo_dir: &Path, branch: &str) -> Result<bool> {
+        self.fetch_workspace(repo_dir)?;
+        merge::update_branch(repo_dir, branch)
+    }
     fn has_changes(&self, repo_dir: &Path, rel_path: Option<&Path>) -> Result<bool>;
     fn add_commit_push(
         &self,
@@ -152,6 +158,69 @@ mod tests {
             .get_path(Path::new("test/showme/run.ps1"))?
             .id();
         assert_eq!(repo.find_blob(blob)?.content(), b"echo second");
+        Ok(())
+    }
+
+    fn verify_publish(git: &dyn GitWrap) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let remote = dir.path().join("remote.git");
+        let bare = Repository::init_bare(&remote)?;
+        let url = remote.to_str().context("invalid test path")?;
+        let first = dir.path().join("first");
+        let other = dir.path().join("other");
+        git.clone_repo(url, &first, None)?;
+        git.set_identity(&first, "tester", "tester@local")?;
+        let branch = git.current_branch(&first)?;
+        assert!(!git.update_branch(&first, &branch)?);
+
+        let path = Path::new("test/showme/run.ps1");
+        fs::create_dir_all(first.join("test/showme"))?;
+        fs::write(first.join(path), "base")?;
+        commit_tool(&first, &first.join(path), "test/showme")?;
+        assert!(git.update_branch(&first, &branch)?);
+        git.push_branch(&first, &branch)?;
+        git.clone_repo(url, &other, Some(&branch))?;
+        git.set_identity(&other, "tester", "tester@local")?;
+        fs::write(other.join(path), "remote")?;
+        commit_tool(&other, &other.join(path), "test/showme")?;
+        let shell = Path::new("test/showme/run.sh");
+        fs::write(other.join(shell), "remote shell")?;
+        commit_tool(&other, &other.join(shell), "test/showme")?;
+        git.push_branch(&other, &branch)?;
+
+        fs::write(first.join(path), "local")?;
+        commit_tool(&first, &first.join(path), "test/showme")?;
+        fs::write(first.join("draft.txt"), "unpublished")?;
+        git.update_branch(&first, &branch)?;
+        git.push_branch(&first, &branch)?;
+        let commit = bare
+            .find_reference(&format!("refs/heads/{branch}"))?
+            .peel_to_commit()?;
+        assert_eq!(commit.parent_count(), 2);
+        let tree = commit.tree()?;
+        assert_eq!(
+            bare.find_blob(tree.get_path(path)?.id())?.content(),
+            b"local"
+        );
+        assert_eq!(
+            bare.find_blob(tree.get_path(shell)?.id())?.content(),
+            b"remote shell"
+        );
+        assert!(tree.get_path(Path::new("draft.txt")).is_err());
+        assert_eq!(fs::read(first.join(shell))?, b"remote shell");
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_publishes_after_merging_local_scripts() -> Result<()> {
+        verify_publish(&embedded::EmbeddedGit::new(AuthConfig::default()))
+    }
+
+    #[test]
+    fn system_git_publishes_after_merging_local_scripts_when_installed() -> Result<()> {
+        if let Ok(git) = which::which("git") {
+            verify_publish(&system::SystemGit::new(git, AuthConfig::default()))?;
+        }
         Ok(())
     }
 
