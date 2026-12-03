@@ -20,13 +20,15 @@ impl SystemGit {
     fn command(&self, cwd: &Path, url: Option<&str>) -> Result<Command> {
         let mut command = Command::new(&self.git_bin);
         command.current_dir(cwd);
-        #[cfg(windows)]
-        command.env("LC_ALL", "C.UTF-8").args([
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "i18n.commitEncoding=utf-8",
-        ]);
+        command
+            .env("LANG", "C.UTF-8")
+            .env("LC_ALL", "C.UTF-8")
+            .args([
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "i18n.commitEncoding=utf-8",
+            ]);
         if let Some(token) =
             self.auth.token.as_deref().filter(|token| {
                 !token.is_empty() && url.is_some_and(|url| url.starts_with("https://"))
@@ -165,7 +167,7 @@ impl GitWrap for SystemGit {
             command.args(["--branch", branch]);
         }
         Self::run_visible(command.arg("--").arg(url).arg(dest), "clone")?;
-        Ok(())
+        self.ensure_repo_config(dest)
     }
 
     fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()> {
@@ -205,7 +207,8 @@ impl GitWrap for SystemGit {
         mark_executable: bool,
     ) -> Result<()> {
         self.ensure_repo_config(repo_dir)?;
-        let scripts = super::sanitize::prepare(repo_dir, rel_paths, mark_executable)?;
+        let repo = git2::Repository::open(repo_dir)?;
+        super::sanitize::validate_selection(&repo.index()?, rel_paths)?;
         let mut add = self.command(repo_dir, None)?;
         add.args(["--literal-pathspecs", "add", "--all", "--"]);
         if rel_paths.is_empty() {
@@ -221,18 +224,22 @@ impl GitWrap for SystemGit {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        for script in scripts {
-            let output = self
-                .command(repo_dir, None)?
-                .args(["update-index", "--chmod=+x", "--"])
-                .arg(script)
-                .output()?;
-            if !output.status.success() {
-                bail!(
-                    "git update-index failed ({}): {}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr)
-                );
+        if mark_executable {
+            let mut index = repo.index()?;
+            index.read(true)?;
+            for script in super::sanitize::executable_paths(&index, rel_paths)? {
+                let output = self
+                    .command(repo_dir, None)?
+                    .args(["update-index", "--chmod=+x", "--"])
+                    .arg(script)
+                    .output()?;
+                if !output.status.success() {
+                    bail!(
+                        "git update-index failed ({}): {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
             }
         }
         let staged = self.run(repo_dir, &["diff", "--cached", "--name-only"])?;

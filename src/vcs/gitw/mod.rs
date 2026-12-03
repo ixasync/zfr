@@ -31,8 +31,7 @@ pub trait GitWrap {
     ) -> Result<()>;
     fn set_identity(&self, repo_dir: &Path, name: &str, email: &str) -> Result<()>;
     fn ensure_repo_config(&self, repo_dir: &Path) -> Result<()> {
-        sanitize::configure(&git2::Repository::open(repo_dir)?)?;
-        Ok(())
+        sanitize::ensure_repo_standards(repo_dir)
     }
     fn set_origin(&self, repo_dir: &Path, url: &str) -> Result<()>;
     fn current_branch(&self, repo_dir: &Path) -> Result<String>;
@@ -70,9 +69,32 @@ mod tests {
         // 模拟不跟踪 Unix 执行位的平台，验证远端树中的模式。
         config.set_bool("core.filemode", false)?;
         let script = Path::new("测试工具.sh");
-        fs::write(local.join(script), "\u{feff}#!/bin/sh\r\necho 你好\r")?;
+        for &(name, expected) in sanitize::STANDARDS {
+            assert_eq!(fs::read_to_string(local.join(name))?, expected);
+        }
+        fs::write(local.join(".editorconfig"), "root = false\n")?;
+        let original = "#!/bin/sh\r\necho 你好\r\n".as_bytes();
+        fs::write(local.join(script), original)?;
+        #[cfg(unix)]
+        let mode_before = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(local.join(script))?.permissions().mode()
+        };
         let branch = backend.current_branch(&local)?;
         backend.add_commit_push(&local, selected, "新增脚本", &branch, true)?;
+        assert_eq!(fs::read(local.join(script))?.as_slice(), original);
+        assert_eq!(
+            fs::read_to_string(local.join(".editorconfig"))?,
+            "root = false\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(local.join(script))?.permissions().mode(),
+                mode_before
+            );
+        }
         let commit = bare
             .find_reference(&format!("refs/heads/{branch}"))?
             .peel_to_commit()?;

@@ -144,20 +144,13 @@ impl GitWrap for EmbeddedGit {
         builder
             .clone(url, dest)
             .with_context(|| format!("cannot clone {url}"))?;
-        Ok(())
+        self.ensure_repo_config(dest)
     }
 
     fn pull_rebase(&self, repo_dir: &Path, branch: &str) -> Result<()> {
         let repo = Repository::open(repo_dir)?;
-        super::sanitize::configure(&repo)?;
-        if self.has_changes(repo_dir, None)? {
-            bail!("workspace has local changes; commit them before pulling");
-        }
-        let current = repo
-            .head()?
-            .shorthand()
-            .context("detached HEAD")?
-            .to_owned();
+        self.ensure_repo_config(repo_dir)?;
+        let current = self.current_branch(repo_dir)?;
         if current != branch {
             bail!("current branch {current} differs from requested branch {branch}");
         }
@@ -176,13 +169,15 @@ impl GitWrap for EmbeddedGit {
         if analysis.is_up_to_date() {
             return Ok(());
         }
-        if analysis.is_fast_forward() {
-            // 工作区已确认干净，更新分支引用后将工作树切到远端提交。
+        if analysis.is_fast_forward() || analysis.is_unborn() {
+            // 规范文件可能尚未跟踪。安全检出先检查冲突，成功后再移动分支。
+            let target = repo.find_commit(fetched.id())?;
+            repo.checkout_tree(
+                target.as_object(),
+                Some(CheckoutBuilder::new().safe().overwrite_ignored(false)),
+            )?;
             let refname = format!("refs/heads/{branch}");
-            repo.find_reference(&refname)?
-                .set_target(fetched.id(), "fast-forward origin")?;
-            repo.set_head(&refname)?;
-            repo.checkout_head(Some(CheckoutBuilder::new().force()))?;
+            repo.reference(&refname, fetched.id(), true, "fast-forward origin")?;
             return Ok(());
         }
         bail!(
@@ -216,9 +211,9 @@ impl GitWrap for EmbeddedGit {
         if current.as_deref().is_some_and(|name| name != branch) {
             bail!("current branch differs from requested branch {branch}");
         }
-        super::sanitize::configure(&repo)?;
-        let scripts = super::sanitize::prepare(repo_dir, rel_paths, mark_executable)?;
+        self.ensure_repo_config(repo_dir)?;
         let mut index = repo.index()?;
+        super::sanitize::validate_selection(&index, rel_paths)?;
         if rel_paths.is_empty() {
             index.add_all(["*"], IndexAddOption::DEFAULT, None)?;
             index.update_all(["*"], None)?;
@@ -232,12 +227,14 @@ impl GitWrap for EmbeddedGit {
             }
         }
         // 显式写入索引模式，即使 Windows 文件系统没有 Unix 执行位也能提交 100755。
-        for script in scripts {
-            let mut entry = index
-                .get_path(&script, 0)
-                .context("script missing from Git index")?;
-            entry.mode = 0o100755;
-            index.add(&entry)?;
+        if mark_executable {
+            for script in super::sanitize::executable_paths(&index, rel_paths)? {
+                let mut entry = index
+                    .get_path(&script, 0)
+                    .context("script missing from Git index")?;
+                entry.mode = 0o100755;
+                index.add(&entry)?;
+            }
         }
         index.write()?;
         let tree_id = index.write_tree()?;
