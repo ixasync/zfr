@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-mod cli;
 mod embedded;
+mod system;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct AuthConfig {
@@ -33,7 +33,7 @@ pub trait GitWrap {
 pub fn create_git_wrap(force_embedded: bool, auth_config: AuthConfig) -> Box<dyn GitWrap> {
     if !force_embedded {
         if let Ok(git_bin) = which::which("git") {
-            return Box::new(cli::SystemGit::new(git_bin, auth_config));
+            return Box::new(system::SystemGit::new(git_bin, auth_config));
         }
     }
     Box::new(embedded::EmbeddedGit::new(auth_config))
