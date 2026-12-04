@@ -113,6 +113,9 @@ fn lexical_matches<'a>(query: &str, records: &'a [Record]) -> Vec<(u8, &'a Recor
             lexical_score(query, &terms, pinyin, record).map(|score| (score, record))
         })
         .collect();
+    if matches.iter().any(|(score, _)| *score == 4) {
+        matches.retain(|(score, _)| *score == 4);
+    }
     matches.sort_by(|(a, left), (b, right)| b.cmp(a).then_with(|| left.id.cmp(&right.id)));
     matches
 }
@@ -123,6 +126,16 @@ fn lexical_score(
     pinyin: Option<&str>,
     record: &Record,
 ) -> Option<u8> {
+    if contains_term(&record.id.to_lowercase(), query)
+        || record.assets.as_ref().is_some_and(|assets| {
+            [&assets.zh, &assets.en].into_iter().any(|asset| {
+                contains_term(&asset.purpose.to_lowercase(), query)
+                    || asset.keywords.iter().any(|word| contains_term(word, query))
+            })
+        })
+    {
+        return Some(4);
+    }
     let fields = match &record.assets {
         Some(assets) => {
             let mut text = record.id.clone();
@@ -319,6 +332,11 @@ mod tests {
                 "{query}"
             );
         }
+        assert!(lexical_matches("proxy", std::slice::from_ref(&record)).is_empty());
+        assert_eq!(
+            lexical_matches("提交身份", std::slice::from_ref(&record))[0].0,
+            4
+        );
         Ok(())
     }
 }
