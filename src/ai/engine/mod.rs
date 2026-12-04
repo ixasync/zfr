@@ -8,10 +8,10 @@ use anyhow::{Context, Result, ensure};
 pub(crate) use download::Offline;
 use ort::{session::Session, value::Tensor};
 use std::path::Path;
-use tokenizer::WordPiece;
+use tokenizer::XlmRoberta;
 
 pub struct Engine {
-    tokenizer: WordPiece,
+    tokenizer: XlmRoberta,
     session: Session,
 }
 
@@ -30,7 +30,7 @@ impl Engine {
             assets::ModelSource::File(path) => builder.commit_from_file(path)?,
         };
         Ok(Self {
-            tokenizer: WordPiece::load(assets.tokenizer)?,
+            tokenizer: XlmRoberta::load(assets.tokenizer)?,
             session,
         })
     }
@@ -47,7 +47,6 @@ impl Engine {
         let outputs = self.session.run(ort::inputs![
             "input_ids" => tensor(encoded.get_ids())?,
             "attention_mask" => tensor(encoded.get_attention_mask())?,
-            "token_type_ids" => tensor(encoded.get_type_ids())?,
         ])?;
         let hidden = outputs
             .get("last_hidden_state")
@@ -60,10 +59,6 @@ impl Engine {
         let mut cls = values[..DIM].to_vec();
         normalize(&mut cls)?;
         Ok(cls)
-    }
-
-    pub fn query(&mut self, text: &str) -> Result<Vec<f32>> {
-        self.embed(&format!("为这个句子生成表示以用于检索相关文章：{text}"))
     }
 }
 

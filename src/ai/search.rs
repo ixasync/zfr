@@ -11,11 +11,10 @@ use super::{
 };
 use crate::{config::Config, types::Tool};
 
-const MIN_COSINE_SIMILARITY: f32 = 0.68;
-
 pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     let query = query.trim();
     ensure!(!query.is_empty(), "enter a search query");
+    let minimum_similarity = minimum_cosine(query);
     let ai = config.root.join("ai");
     let normalized = query.to_lowercase();
     if let Some(tool) = rules::named(tools, &normalized) {
@@ -76,7 +75,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
             });
             let inference = (|| -> Result<_> {
                 let mut engine = engine.map_or_else(|| Engine::load(&ai), Ok)?;
-                let vector = engine.query(query)?;
+                let vector = engine.embed(query)?;
                 let pinyin_vector = matching_pinyin
                     .map(|query| engine.embed(query))
                     .transpose()?;
@@ -116,6 +115,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
             &record.category.to_lowercase(),
             pinyin_score,
             similarity,
+            minimum_similarity,
         ) {
             results.push((score, record));
         }
@@ -220,6 +220,14 @@ fn contains_term(text: &str, term: &str) -> bool {
     })
 }
 
+fn minimum_cosine(query: &str) -> f32 {
+    if query.chars().count() <= 4 {
+        0.55
+    } else {
+        0.68
+    }
+}
+
 fn hybrid_score(
     query: &str,
     units: &[String],
@@ -227,8 +235,9 @@ fn hybrid_score(
     category: &str,
     pinyin_score: f32,
     similarity: Option<f32>,
+    minimum_similarity: f32,
 ) -> Option<f32> {
-    if similarity.is_some_and(|cosine| cosine < MIN_COSINE_SIMILARITY) {
+    if similarity.is_some_and(|cosine| cosine < minimum_similarity) {
         return None;
     }
 
@@ -263,9 +272,29 @@ mod tests {
         let query = "git设置作者";
         let units = card::terms(query);
         assert_eq!(units, ["git", "设置", "置作", "作者"]);
-        assert!(hybrid_score(query, &units, "git/author 设置作者", "git", 0., None).is_some());
+        let minimum = minimum_cosine(query);
+        assert!(
+            hybrid_score(
+                query,
+                &units,
+                "git/author 设置作者",
+                "git",
+                0.,
+                None,
+                minimum
+            )
+            .is_some()
+        );
         assert_eq!(
-            hybrid_score(query, &units, "git/encoding 设置编码", "git", 0., None),
+            hybrid_score(
+                query,
+                &units,
+                "git/encoding 设置编码",
+                "git",
+                0.,
+                None,
+                minimum
+            ),
             None
         );
         assert!(!contains_term("digital", "git"));
@@ -276,6 +305,7 @@ mod tests {
     fn model_can_match_a_paraphrase_and_reject_unrelated_candidates() {
         let query = "磁盘可用容量还剩多少";
         let units = card::terms(query);
+        let minimum = minimum_cosine(query);
         assert!(
             hybrid_score(
                 query,
@@ -283,16 +313,25 @@ mod tests {
                 "df 检查存储剩余空间",
                 "system",
                 0.,
-                Some(0.68)
+                Some(0.68),
+                minimum
             )
             .is_some()
         );
         assert_eq!(
-            hybrid_score(query, &units, "test/showme", "test", 0., Some(0.679)),
+            hybrid_score(
+                query,
+                &units,
+                "test/showme",
+                "test",
+                0.,
+                Some(0.679),
+                minimum
+            ),
             None
         );
         assert_eq!(
-            hybrid_score(query, &units, "test/showme", "test", 0., None),
+            hybrid_score(query, &units, "test/showme", "test", 0., None, minimum),
             None
         );
     }
@@ -302,10 +341,11 @@ mod tests {
         let query = "设置作者";
         let units = card::terms(query);
         let text = "git/author 设置作者";
-        let score = |cosine| hybrid_score(query, &units, text, "git", 0., cosine);
-        assert_eq!(score(Some(0.679)), None);
+        let minimum = minimum_cosine(query);
+        let score = |cosine| hybrid_score(query, &units, text, "git", 0., cosine, minimum);
+        assert_eq!(score(Some(0.549)), None);
         assert!(score(None).is_some());
-        assert!(matches!((score(Some(0.79)), score(Some(0.68))), (Some(a), Some(b)) if a > b));
+        assert!(matches!((score(Some(0.79)), score(Some(0.55))), (Some(a), Some(b)) if a > b));
     }
 
     #[test]

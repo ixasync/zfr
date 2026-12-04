@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const MODEL: &str = "BAAI/bge-base-zh-v1.5";
-pub const DIM: usize = 768;
+pub const MODEL: &str = "BAAI/bge-m3";
+pub const DIM: usize = 1024;
 pub(super) const INDEX_VERSION: &str = "1.2";
 
 #[derive(Serialize, Deserialize)]
@@ -126,7 +126,7 @@ impl Index {
 }
 
 pub fn model_dir(ai: &Path) -> PathBuf {
-    ai.join("models/bge-base-zh-v1.5")
+    ai.join("models/bge-m3")
 }
 
 #[cfg(test)]
@@ -134,7 +134,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn small_model_index_is_a_cache_miss() -> Result<()> {
+    fn previous_model_index_is_a_cache_miss() -> Result<()> {
         let ai = tempfile::tempdir()?;
         let tool = crate::types::Tool {
             category: "git".into(),
@@ -143,10 +143,10 @@ mod tests {
         };
         let mut record =
             crate::ai::card::extract(&tool, "git/encoding/run.py".into(), String::new(), b"");
-        record.embeddings.summary = vec![0.; 512];
+        record.embeddings.summary = vec![0.; 768];
         record.embeddings.summary[0] = 1.;
         let mut index = Index::new(String::new(), vec![record]);
-        index.model_name = "BAAI/bge-small-zh-v1.5".into();
+        index.model_name = "BAAI/bge-base-zh-v1.5".into();
         index.save(ai.path())?;
 
         assert!(Index::read(ai.path())?.is_none());

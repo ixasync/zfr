@@ -46,13 +46,13 @@ def check(package, directory, proxy):
     assert not (ai / "assets.lock").exists() and not index.exists()
     assert "git/encoding" in query("Git 文件名乱码的显示设置")
     data = json.loads(index.read_text(encoding="utf-8"))
-    assert data["model_name"] == "BAAI/bge-base-zh-v1.5"
+    assert data["model_name"] == "BAAI/bge-m3"
     records = data["tools"]
     assert len(records) == 1
     embeddings = records[0]["embeddings"]
     assert set(embeddings) == {"summary", "comments", "keywords", "pinyin"}
     for v in embeddings.values():
-        assert len(v) == 768 and abs(math.sqrt(sum(x * x for x in v)) - 1) < 1e-5
+        assert len(v) == 1024 and abs(math.sqrt(sum(x * x for x in v)) - 1) < 1e-5
     libs = [p for p in (ai / "runtime").rglob("*") if p.is_file()]
     assert len(libs) == 1 and not (ai / "models").exists()
     stamp = libs[0].stat().st_mtime_ns
@@ -79,7 +79,7 @@ def main():
             thread.join()
     assert not requests, "Release attempted to access the network"
     print(
-        "Verified packaged CLI: exact match, offline 768-dimensional inference, cached runtime, zero proxy requests."
+        "Verified packaged CLI: exact match, offline 1024-dimensional inference, cached runtime, zero proxy requests."
     )
 
 
