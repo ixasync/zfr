@@ -5,37 +5,29 @@ use crate::config::Config;
 mod permission;
 mod python_uv;
 
-pub fn run(config: &Config, category: &str, action: &str, args: &[String]) -> Result<(), String> {
-    let directory = config.workspace().join(category).join(action);
-    let candidates: &[(&str, &str)] = if cfg!(windows) {
-        &[
-            ("run.exe", "direct"),
-            ("run.ps1", "powershell"),
-            ("run.bat", "cmd"),
-            ("run.py", "uv"),
-        ]
-    } else {
-        &[("run", "direct"), ("run.sh", "sh"), ("run.py", "uv")]
-    };
-    let (entry, kind) = candidates
-        .iter()
-        .find(|(entry, _)| directory.join(entry).is_file())
+pub fn run(config: &Config, tool: &crate::types::Tool, args: &[String]) -> Result<(), String> {
+    let (category, action) = (&tool.category, &tool.action);
+    let entry = tool
+        .entrypoint
+        .as_ref()
         .ok_or_else(|| format!("no compatible entry point for {category} {action}"))?;
-    let path = directory.join(entry);
+    let path = config.workspace().join(entry);
+    let directory = path.parent().ok_or("entry point has no parent")?;
+    let kind = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
     permission::ensure_executable(&path)?;
-    let mut command = match *kind {
-        "powershell" => {
+    let mut command = match kind {
+        "ps1" => {
             let mut command = Command::new("powershell.exe");
             command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
             command.arg(&path);
             command
         }
-        "cmd" => {
+        "bat" => {
             let mut command = Command::new("cmd.exe");
             command.arg("/C").arg(&path);
             command
         }
-        "uv" => python_uv::command(&path),
+        "py" => python_uv::command(&path),
         "sh" => {
             let mut command = Command::new("sh");
             command.arg(&path);
@@ -45,7 +37,7 @@ pub fn run(config: &Config, category: &str, action: &str, args: &[String]) -> Re
     };
     let status = command
         .args(args)
-        .env("ZFR_TOOL_DIR", &directory)
+        .env("ZFR_TOOL_DIR", directory)
         .env("ZFR_CACHE_DIR", config.cache())
         .env(
             "ZFR_OS",

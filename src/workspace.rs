@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -186,43 +186,80 @@ pub fn remove_local(config: &Config, alias: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Order matches the command runner's platform preference.
+const PLATFORM_ENTRIES: &[&str] = if cfg!(windows) {
+    &["run.exe", "run.ps1", "run.bat", "run.py"]
+} else {
+    &["run", "run.sh", "run.py"]
+};
+
 pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {
-    let workspace = config.workspace();
+    let root = config.workspace();
+    discover(&root, &hidden_tools(config)?)
+        .map_err(|e| format!("cannot scan {}: {e}", root.display()))
+}
+
+fn discover(root: &Path, hidden: &BTreeSet<String>) -> std::io::Result<Vec<Tool>> {
     let mut tools = Vec::new();
-    let hidden = hidden_tools(config)?;
-    for category in
-        fs::read_dir(&workspace).map_err(|e| format!("cannot scan {}: {e}", workspace.display()))?
-    {
-        let category = category.map_err(|e| e.to_string())?;
-        if !category.file_type().map_err(|e| e.to_string())?.is_dir() {
+    for category in fs::read_dir(root)? {
+        let category = category?;
+        let name = category.file_name().to_string_lossy().into_owned();
+        if !category.file_type()?.is_dir() || name.starts_with('.') || is_reserved(&name) {
             continue;
         }
-        let category_name = category.file_name().to_string_lossy().into_owned();
-        if category_name.starts_with('.') || is_reserved(&category_name) {
-            continue;
-        }
-        for action in fs::read_dir(category.path()).map_err(|e| e.to_string())? {
-            let action = action.map_err(|e| e.to_string())?;
-            let action_name = action.file_name().to_string_lossy().into_owned();
-            if action_name.starts_with('.')
-                || hidden.contains(&format!("{category_name}/{action_name}"))
-            {
+        // A packaged tool takes precedence over a loose script of the same name.
+        let mut entries = BTreeMap::new();
+        for item in fs::read_dir(category.path())? {
+            let item = item?;
+            let kind = item.file_type()?;
+            let filename = item.file_name().to_string_lossy().into_owned();
+            if filename.starts_with('.') {
                 continue;
             }
-            if !action.file_type().map_err(|e| e.to_string())?.is_dir()
-                || !has_entry(&action.path())
-            {
+            let relative = Path::new(&name).join(&filename);
+            let (action, priority, entry) = if kind.is_dir() && has_entry(&item.path()) {
+                let entry = PLATFORM_ENTRIES
+                    .iter()
+                    .find(|entry| regular_file(&item.path().join(entry)))
+                    .map(|entry| relative.join(entry));
+                (filename, 0, entry)
+            } else if kind.is_file() {
+                let Some((stem, ext)) = filename.rsplit_once('.') else {
+                    continue;
+                };
+                let Some(rank) = PLATFORM_ENTRIES
+                    .iter()
+                    .position(|entry| entry.strip_prefix("run.") == Some(ext))
+                else {
+                    continue;
+                };
+                if !valid_name(stem) {
+                    continue;
+                }
+                (stem.to_owned(), rank + 1, Some(relative))
+            } else {
+                continue;
+            };
+            if hidden.contains(&format!("{name}/{action}")) {
                 continue;
             }
-            tools.push(Tool {
-                category: category_name.clone(),
-                action: action_name,
-                description: description(&action.path()),
-            });
+            let slot = entries.entry(action).or_insert((usize::MAX, None));
+            if priority < slot.0 {
+                *slot = (priority, entry);
+            }
         }
+        tools.extend(entries.into_iter().map(|(action, (_, entrypoint))| Tool {
+            category: name.clone(),
+            action,
+            entrypoint,
+        }));
     }
     tools.sort_by(|a, b| (&a.category, &a.action).cmp(&(&b.category, &b.action)));
     Ok(tools)
+}
+
+fn regular_file(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
 }
 
 fn valid_name(name: &str) -> bool {
@@ -254,7 +291,7 @@ fn entry_name(path: &Path) -> Result<&'static str, String> {
 }
 
 pub(crate) fn has_entry(path: &Path) -> bool {
-    ENTRIES.iter().any(|name| path.join(name).is_file())
+    ENTRIES.iter().any(|name| regular_file(&path.join(name)))
 }
 
 fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
@@ -282,7 +319,16 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn description(path: &Path) -> String {
+pub fn description(config: &Config, tool: &Tool) -> String {
+    let path = config.workspace().join(&tool.category).join(&tool.action);
+    if let Some(entry) = &tool.entrypoint {
+        if entry.components().count() == 2 {
+            return fs::read_to_string(config.workspace().join(entry))
+                .ok()
+                .and_then(|text| first_comment(&text))
+                .unwrap_or_default();
+        }
+    }
     let preferred: &[&str] = if cfg!(windows) {
         &["run.ps1", "run.bat", "run.py"]
     } else {

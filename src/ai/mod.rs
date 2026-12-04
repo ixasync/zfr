@@ -1,13 +1,7 @@
-use crate::types::Tool;
+pub(crate) mod builder;
+mod card;
+mod engine;
+mod search;
+mod store;
 
-pub fn search<'a>(tools: &'a [Tool], query: &str) -> Vec<&'a Tool> {
-    let query = query.to_lowercase();
-    tools
-        .iter()
-        .filter(|tool| {
-            format!("{} {} {}", tool.category, tool.action, tool.description)
-                .to_lowercase()
-                .contains(&query)
-        })
-        .collect()
-}
+pub use search::recommend;

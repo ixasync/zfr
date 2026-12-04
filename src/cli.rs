@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     about = "ZFR — Zero Friction & Recall",
-    after_help = "Run a tool with zfr <category> <action> or zfr <category>-<action>.",
+    after_help = "Run a tool with zfr <category> <action> or zfr <category>-<action>.\nFind a tool with zfr \"<search query>\".",
     version,
     disable_version_flag = true
 )]
@@ -42,8 +42,11 @@ enum Commands {
     },
     /// Update the workspace and push its local commits
     Publish,
-    /// Update the workspace repository and external tools
+    /// Sync repositories and refresh the local tool search index
     Update {
+        /// Recompute every local tool embedding after synchronization
+        #[arg(long)]
+        rebuild: bool,
         #[command(subcommand)]
         target: Option<UpdateTarget>,
     },
@@ -82,7 +85,8 @@ pub fn run() -> Result<(), String> {
     if matches!(
         &cli.command,
         Some(Commands::Update {
-            target: Some(UpdateTarget::Client)
+            target: Some(UpdateTarget::Client),
+            ..
         })
     ) {
         return download::client::update(&config);
@@ -155,7 +159,10 @@ pub fn run() -> Result<(), String> {
             return workspace::remove_local(&config, &name);
         }
         Some(Commands::Publish) => return download::publish(&config, None),
-        Some(Commands::Update { target: None }) => return download::update(&config),
+        Some(Commands::Update {
+            target: None,
+            rebuild,
+        }) => return download::update(&config, *rebuild),
         _ => {}
     }
     let args = match cli.command {
@@ -176,19 +183,24 @@ pub fn run() -> Result<(), String> {
         if tools.is_empty() {
             println!("No tools found in {}", config.workspace().display());
         } else {
-            show(&tools.iter().collect::<Vec<_>>(), "-");
+            show(&config, &tools.iter().collect::<Vec<_>>(), "-");
         }
         return Ok(());
     }
-    if args.len() >= 2
-        && tools
+    if let Some(tool) = args.get(1).and_then(|action| {
+        tools
             .iter()
-            .any(|tool| tool.category == args[0] && tool.action == args[1])
-    {
-        return runner::run(&config, &args[0], &args[1], &args[2..]);
+            .find(|tool| tool.category == args[0] && tool.action == *action)
+    }) {
+        return runner::run(&config, tool, &args[2..]);
     }
     let name = &args[0];
-    if config.workspace().join(name).is_dir() {
+    if std::path::Path::new(name)
+        .file_name()
+        .is_some_and(|part| part == name.as_str())
+        && !name.starts_with('.')
+        && config.workspace().join(name).is_dir()
+    {
         if let Some(action) = args.get(1) {
             return Err(format!("unknown tool: {name} {action}"));
         }
@@ -196,20 +208,14 @@ pub fn run() -> Result<(), String> {
         if category.is_empty() {
             println!("No tools in {name}");
         } else {
-            show(&category, " ");
+            show(&config, &category, " ");
         }
         return Ok(());
     }
     if let Some(tool) = hyphenated_tool(&tools, name)? {
-        return runner::run(&config, &tool.category, &tool.action, &args[1..]);
+        return runner::run(&config, tool, &args[1..]);
     }
-    let query = args.join(" ").to_lowercase();
-    let matches = ai::search(&tools, &query);
-    if matches.is_empty() {
-        return Err(format!("no tool matches: {query}"));
-    }
-    show(&matches, " ");
-    Ok(())
+    ai::recommend(&config, &tools, &args.join(" ")).map_err(|e| format!("{e:#}"))
 }
 
 fn hyphenated_tool<'a>(tools: &'a [Tool], name: &str) -> Result<Option<&'a Tool>, String> {
@@ -238,14 +244,15 @@ fn initialize_after_display() -> Result<(), String> {
     setup::ensure_workspace(&Config::ensure()?, false, false)
 }
 
-fn show(tools: &[&Tool], separator: &str) {
+fn show(config: &Config, tools: &[&Tool], separator: &str) {
     for tool in tools {
-        if tool.description.is_empty() {
+        let description = workspace::description(config, tool);
+        if description.is_empty() {
             println!("{}{separator}{}", tool.category, tool.action);
         } else {
             println!(
                 "{}{separator}{}  {}",
-                tool.category, tool.action, tool.description
+                tool.category, tool.action, description
             );
         }
     }
@@ -264,7 +271,7 @@ mod tests {
         let tools = [("dev", "show-me"), ("dev-show", "me")].map(|(category, action)| Tool {
             category: category.into(),
             action: action.into(),
-            description: String::new(),
+            entrypoint: None,
         });
         assert!(hyphenated_tool(&tools, "dev-show").unwrap().is_none());
         let found = hyphenated_tool(&tools[..1], "dev-show-me")

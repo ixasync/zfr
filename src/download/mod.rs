@@ -99,7 +99,7 @@ pub fn publish(config: &Config, permanent_removal: Option<&str>) -> Result<(), S
     Ok(())
 }
 
-pub fn update(config: &Config) -> Result<(), String> {
+pub fn update(config: &Config, rebuild: bool) -> Result<(), String> {
     let _lock = config.lock()?;
     let settings = config.workspace_settings()?;
     let externals = config.external_repositories()?;
@@ -117,6 +117,8 @@ pub fn update(config: &Config) -> Result<(), String> {
         })
         .map_err(|error| format!("external repository update failed for {url}: {error:#}"))?;
     }
+    crate::ai::builder::build(config, rebuild, &mut None)
+        .map_err(|error| format!("workspace synced; indexing failed: {error:#}"))?;
     Ok(())
 }
 

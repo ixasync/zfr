@@ -1,0 +1,156 @@
+use std::collections::HashSet;
+
+use anyhow::{Result, ensure};
+use pinyin::ToPinyin;
+
+use super::{
+    builder,
+    engine::{Engine, Offline, cosine},
+    store::{Index, Record},
+};
+use crate::{config::Config, types::Tool};
+
+pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
+    let query = query.trim();
+    ensure!(!query.is_empty(), "enter a search query");
+    let ai = config.root.join("ai");
+    let mut engine = None;
+    let index = match Index::read(&ai)? {
+        Some(index) => Ok(index),
+        None => {
+            let _lock = config.lock().map_err(anyhow::Error::msg)?;
+            match Index::read(&ai)? {
+                Some(index) => Ok(index),
+                None => builder::build(config, false, &mut engine),
+            }
+        }
+    };
+    let (records, vector) = match index {
+        Ok(index) if index.tools.is_empty() => (index.tools, None),
+        Ok(index) => {
+            let inference = match engine {
+                Some(mut engine) => engine.query(query),
+                None => Engine::load(&ai).and_then(|mut e| e.query(query)),
+            };
+            let vector = match inference {
+                Ok(v) => Some(v),
+                Err(e) if e.is::<Offline>() => {
+                    offline_notice();
+                    None
+                }
+                Err(e) => return Err(e),
+            };
+            (index.tools, vector)
+        }
+        Err(e) if e.is::<Offline>() => {
+            offline_notice();
+            (builder::offline_cards(config, tools)?, None)
+        }
+        Err(e) => return Err(e),
+    };
+    let visible: HashSet<_> = tools.iter().filter_map(|t| t.entrypoint.as_ref()).collect();
+    let normalized = query.to_lowercase();
+    let mut results = Vec::new();
+    for record in &records {
+        if !visible.contains(&std::path::PathBuf::from(&record.entrypoint)) {
+            continue;
+        }
+        let keyword = keyword_score(&normalized, record);
+        let score = match &vector {
+            Some(v) => 0.65 * cosine(v, &record.embedding) + 0.35 * keyword,
+            None if keyword > 0. => keyword,
+            None => continue,
+        };
+        results.push((score, record));
+    }
+    results.sort_by(|(a, x), (b, y)| b.total_cmp(a).then_with(|| x.id.cmp(&y.id)));
+    ensure!(!results.is_empty(), "no tool matches: {query}");
+    for (i, (score, tool)) in results.iter().take(5).enumerate() {
+        println!(
+            "{}. {:5.1}%  {}  {}\n            {}",
+            i + 1,
+            score.clamp(0., 1.) * 100.,
+            tool.id,
+            tool.description,
+            tool.usage
+        );
+    }
+    Ok(())
+}
+
+fn offline_notice() {
+    eprintln!("Model download unavailable offline. Ranking by keywords and pinyin.");
+}
+
+const SYNONYMS: &[&[&str]] = &[
+    &[
+        "swap",
+        "交换空间",
+        "交换分区",
+        "虚拟内存",
+        "内存不足",
+        "oom",
+        "mkswap",
+        "swapon",
+    ],
+    &["disk", "磁盘", "硬盘", "磁盘空间", "disk space"],
+    &["network", "网络", "联网"],
+    &["backup", "备份", "back up"],
+    &["compress", "压缩", "打包", "archive"],
+    &["process", "进程", "进程列表"],
+];
+
+fn keyword_score(query: &str, tool: &Record) -> f32 {
+    let text = format!(
+        "{} {} {} {}",
+        tool.id,
+        tool.description,
+        tool.tags.join(" "),
+        tool.extracted_commands.join(" ")
+    )
+    .to_lowercase();
+    if text.contains(query) {
+        return 1.;
+    }
+    let mut score = 0.0_f32;
+    if SYNONYMS.iter().any(|group| {
+        group.iter().any(|term| query.contains(term))
+            && group.iter().any(|term| text.contains(term))
+    }) {
+        score = 0.9;
+    }
+    let compact: String = query.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.len() >= 2 && compact.bytes().all(|b| b.is_ascii_alphabetic()) {
+        let mut full = String::new();
+        let mut initials = String::new();
+        for ch in text.chars() {
+            if let Some(syllable) = ch.to_pinyin() {
+                full.push_str(syllable.plain());
+                initials.push(syllable.plain().as_bytes()[0] as char);
+            } else {
+                full.push(' ');
+                initials.push(' ');
+            }
+        }
+        if full.contains(&compact) {
+            return 0.95;
+        }
+        if initials.contains(&compact) {
+            score = score.max(0.8);
+        }
+    }
+    let mut units = Vec::new();
+    for word in query
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+    {
+        if word.is_ascii() || word.chars().count() < 2 {
+            units.push(word.to_owned());
+        } else {
+            let chars: Vec<_> = word.chars().collect();
+            units.extend(chars.windows(2).map(|w| w.iter().collect()));
+        }
+    }
+    let hits = units.iter().filter(|w| text.contains(*w)).count();
+    score.max(0.75 * hits as f32 / units.len().max(1) as f32)
+}

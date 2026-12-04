@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64 }
-          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-arm64 }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-arm64 }
           - { target: x86_64-apple-darwin, runner: macos-15-intel, tool: cargo, asset: zfr-macos-x86_64 }
           - { target: aarch64-apple-darwin, runner: macos-15, tool: cargo, asset: zfr-macos-arm64 }
           - { target: x86_64-pc-windows-msvc, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64 }
@@ -76,9 +76,8 @@ jobs:
               if [[ $platform == linux ]]; then
                 readelf --file-header "$binary" > /dev/null
                 headers=$(readelf --program-headers "$binary")
-                dynamic=$(readelf --dynamic "$binary")
-                if [[ $headers == *INTERP* || $dynamic == *NEEDED* ]]; then
-                  echo "::error::$binary requires a dynamic loader or shared library"
+                if [[ $headers != *INTERP* ]]; then
+                  echo "::error::$binary needs a dynamic loader for ONNX Runtime"
                   exit 1
                 fi
               fi
