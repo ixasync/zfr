@@ -6,7 +6,7 @@ use crate::config::Config;
 
 pub fn update(config: &Config) -> Result<(), String> {
     let _lock = config.lock()?;
-    crate::progress::report("Updating zfr", "GitHub Releases", || {
+    crate::progress::report("Updating zfr", crate::progress::Activity::Running, || {
         install(&config.root.join("self"))
     })
     .map_err(|e| format!("self-update failed: {e:#}"))

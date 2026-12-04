@@ -55,9 +55,11 @@ fn configure(
     };
 
     let git = create_git_wrap(config.force_embedded_git()?, auth.clone());
-    crate::progress::report("Checking repository access", git.name(), || {
-        git.check_remote(&config.root, &repo)
-    })
+    crate::progress::report(
+        "Checking repository access",
+        crate::progress::Activity::Running,
+        || git.check_remote(&config.root, &repo),
+    )
     .map_err(|error| {
         format!(
             "cannot access the repository using {}: {error:#}",

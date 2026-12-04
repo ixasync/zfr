@@ -116,10 +116,7 @@ fn build(config: &Config) -> Result<()> {
             continue;
         };
         processed += 1;
-        eprintln!(
-            "Generating search assets ({processed}/{to_generate}): {}",
-            record.command()
-        );
+        eprintln!("Thinking ({processed}/{to_generate}): {}", record.command());
         let source = card::source_text(&prefix);
         if source.trim().is_empty() {
             without_source += 1;

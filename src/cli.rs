@@ -137,9 +137,11 @@ pub fn run() -> Result<(), String> {
                 }
             }
             println!("Committer: {committer} <{email}>");
-            crate::progress::report("Updating search index", "Qwen", || {
-                ai::builder::rebuild(&config)
-            })
+            crate::progress::report(
+                "Updating search index",
+                crate::progress::Activity::Thinking,
+                || ai::builder::rebuild(&config),
+            )
             .map_err(|error| format!("tool imported; search index update failed: {error:#}"))?;
             return Ok(());
         }

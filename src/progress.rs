@@ -3,15 +3,30 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Report elapsed time while a blocking Git operation runs on the calling thread.
+#[derive(Clone, Copy)]
+pub enum Activity {
+    Thinking,
+    Running,
+}
+
+impl Activity {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Thinking => "Thinking",
+            Self::Running => "Running",
+        }
+    }
+}
+
+/// Report elapsed time while an operation runs on the calling thread.
 pub fn report<T, E>(
     stage: &str,
-    engine: &str,
+    activity: Activity,
     operation: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
     let started = Instant::now();
     let interval = if io::stderr().is_terminal() { 5 } else { 30 };
-    let _ = writeln!(io::stderr(), "{stage} ({engine})...");
+    let _ = writeln!(io::stderr(), "{stage}: {}...", activity.label());
     thread::scope(|scope| {
         let (finished, waiting) = mpsc::channel::<()>();
         scope.spawn(move || {
@@ -20,7 +35,8 @@ pub fn report<T, E>(
             {
                 let _ = writeln!(
                     io::stderr(),
-                    "{stage} ({engine})... {}s elapsed",
+                    "{stage}: {}... {}s elapsed",
+                    activity.label(),
                     started.elapsed().as_secs()
                 );
             }

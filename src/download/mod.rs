@@ -19,11 +19,15 @@ pub fn prepare_workspace(
         Ok(())
     };
     if workspace.join(".git").exists() {
-        return crate::progress::report("Updating workspace origin", gitwrap.name(), || {
-            gitwrap.ensure_repo_config(&workspace)?;
-            gitwrap.set_origin(&workspace, repo)?;
-            set_identity(&workspace)
-        })
+        return crate::progress::report(
+            "Updating workspace origin",
+            crate::progress::Activity::Running,
+            || {
+                gitwrap.ensure_repo_config(&workspace)?;
+                gitwrap.set_origin(&workspace, repo)?;
+                set_identity(&workspace)
+            },
+        )
         .map_err(|error| error.to_string());
     }
     if fs::read_dir(&workspace)
@@ -43,10 +47,14 @@ pub fn prepare_workspace(
             temporary.display()
         ));
     }
-    if let Err(error) = crate::progress::report("Cloning workspace", gitwrap.name(), || {
-        gitwrap.clone_repo(repo, &temporary, None)?;
-        set_identity(&temporary)
-    }) {
+    if let Err(error) = crate::progress::report(
+        "Cloning workspace",
+        crate::progress::Activity::Running,
+        || {
+            gitwrap.clone_repo(repo, &temporary, None)?;
+            set_identity(&temporary)
+        },
+    ) {
         let _ = fs::remove_dir_all(&temporary);
         return Err(format!("{} clone failed: {error:#}", gitwrap.name()));
     }
@@ -69,11 +77,12 @@ pub fn publish(config: &Config, permanent_removal: Option<&str>) -> Result<(), S
     let branch = git
         .current_branch(&workspace)
         .map_err(|error| error.to_string())?;
-    let has_commits =
-        crate::progress::report("Updating workspace before publishing", git.name(), || {
-            git.update_branch(&workspace, &branch)
-        })
-        .map_err(|error| format!("workspace update failed: {error:#}"))?;
+    let has_commits = crate::progress::report(
+        "Updating workspace before publishing",
+        crate::progress::Activity::Running,
+        || git.update_branch(&workspace, &branch),
+    )
+    .map_err(|error| format!("workspace update failed: {error:#}"))?;
     if !has_commits {
         if let Some(name) = permanent_removal {
             return Err(format!("unknown tool: {name}"));
@@ -84,9 +93,11 @@ pub fn publish(config: &Config, permanent_removal: Option<&str>) -> Result<(), S
     let hidden = crate::workspace::hidden_tools(config)?;
     crate::vcs::gitw::prepare_removals(&workspace, &branch, &hidden, permanent_removal)
         .map_err(|error| format!("cannot prepare workspace for publishing: {error:#}"))?;
-    crate::progress::report("Publishing workspace", git.name(), || {
-        git.push_branch(&workspace, &branch)
-    })
+    crate::progress::report(
+        "Publishing workspace",
+        crate::progress::Activity::Running,
+        || git.push_branch(&workspace, &branch),
+    )
     .map_err(|error| format!("workspace push failed: {error:#}"))?;
     if let Some(name) = permanent_removal {
         // Untracked files may still supply a runnable entry after the tracked files are gone.
@@ -105,22 +116,30 @@ pub fn update(config: &Config) -> Result<(), String> {
     let externals = config.external_repositories()?;
     let git = create_git_wrap(config.force_embedded_git()?, settings.auth);
     let workspace = config.workspace();
-    crate::progress::report("Updating workspace", git.name(), || {
-        let branch = git.current_branch(&workspace)?;
-        git.update_branch(&workspace, &branch)
-    })
+    crate::progress::report(
+        "Updating workspace",
+        crate::progress::Activity::Running,
+        || {
+            let branch = git.current_branch(&workspace)?;
+            git.update_branch(&workspace, &branch)
+        },
+    )
     .map_err(|error| format!("workspace update failed: {error:#}"))?;
 
     for url in externals {
-        crate::progress::report("Updating external tool repository", "git", || {
-            update_external(&config.cache(), &url)
-        })
+        crate::progress::report(
+            "Updating external tool repository",
+            crate::progress::Activity::Running,
+            || update_external(&config.cache(), &url),
+        )
         .map_err(|error| format!("external repository update failed for {url}: {error:#}"))?;
     }
     drop(lock);
-    crate::progress::report("Updating search index", "Qwen", || {
-        crate::ai::builder::rebuild(config)
-    })
+    crate::progress::report(
+        "Updating search index",
+        crate::progress::Activity::Thinking,
+        || crate::ai::builder::rebuild(config),
+    )
     .map_err(|error| format!("workspace synced; search index update failed: {error:#}"))
 }
 
