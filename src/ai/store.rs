@@ -1,10 +1,9 @@
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufReader, BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub const MODEL: &str = "BAAI/bge-base-zh-v1.5";
 pub const DIM: usize = 768;
@@ -130,12 +129,6 @@ pub fn model_dir(ai: &Path) -> PathBuf {
     ai.join("models/bge-base-zh-v1.5")
 }
 
-pub fn file_digest(path: &Path) -> Result<String> {
-    let mut hash = Sha256::new();
-    std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,7 +156,7 @@ mod tests {
     #[test]
     fn single_vector_index_for_current_model_is_a_cache_miss() -> Result<()> {
         let ai = tempfile::tempdir()?;
-        fs::write(
+        std::fs::write(
             ai.path().join("index.json"),
             serde_json::to_vec(&serde_json::json!({
                 "version": "1.1", "last_git_commit": "", "model_name": MODEL,

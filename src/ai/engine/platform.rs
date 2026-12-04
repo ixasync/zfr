@@ -33,10 +33,9 @@ impl Manifest {
         ))?)
     }
 
-    pub fn runtime(&self) -> Result<&Runtime> {
-        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    pub fn runtime(&self, platform: &str) -> Result<&Runtime> {
         self.runtimes
-            .get(&platform)
+            .get(platform)
             .with_context(|| format!("unsupported ONNX Runtime platform: {platform}"))
     }
 }

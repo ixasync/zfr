@@ -94,7 +94,8 @@ impl<'a> Resolver<'a> {
     }
 
     fn library(&mut self) -> Result<PathBuf> {
-        let spec = self.manifest.runtime()?;
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let spec = self.manifest.runtime(&platform)?;
         let name = spec.member.rsplit('/').next().unwrap();
         let runtime = self.ai.join("runtime");
         let dir = runtime.join(&spec.library_sha256);

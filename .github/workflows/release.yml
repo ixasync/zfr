@@ -15,12 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64 }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-arm64 }
-          - { target: x86_64-apple-darwin, runner: macos-15-intel, tool: cargo, asset: zfr-macos-x86_64 }
-          - { target: aarch64-apple-darwin, runner: macos-15, tool: cargo, asset: zfr-macos-arm64 }
-          - { target: x86_64-pc-windows-msvc, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64 }
-          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm, tool: cargo, asset: zfr-windows-arm64 }
+          - { target: x86_64-unknown-linux-gnu, platform: linux-x86_64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64 }
+          - { target: aarch64-unknown-linux-gnu, platform: linux-aarch64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-arm64 }
+          - { target: x86_64-apple-darwin, platform: macos-x86_64, runner: macos-15-intel, tool: cargo, asset: zfr-macos-x86_64 }
+          - { target: aarch64-apple-darwin, platform: macos-aarch64, runner: macos-15, tool: cargo, asset: zfr-macos-arm64 }
+          - { target: x86_64-pc-windows-msvc, platform: windows-x86_64, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64 }
+          - { target: aarch64-pc-windows-msvc, platform: windows-aarch64, runner: windows-11-arm, tool: cargo, asset: zfr-windows-arm64 }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -36,9 +36,6 @@ jobs:
         env:
           NO_PROXY: 127.0.0.1
         run: cargo test --locked ai::engine::download::tests
-      - name: Stage and verify offline AI resources
-        id: ai
-        run: python scripts/prepare_ai.py ${{ matrix.target }}
       - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1
         with:
           bin: zfr
@@ -46,7 +43,7 @@ jobs:
           build-tool: ${{ matrix.tool }}
           archive: ${{ matrix.asset }}
           features: bundled-ai
-          include: ${{ steps.ai.outputs.notices }}
+          include: release-assets/${{ matrix.platform }}/AI-NOTICES.txt
           locked: true
           checksum: sha256
           dry-run: true

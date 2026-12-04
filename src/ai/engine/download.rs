@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 
-use crate::ai::store::file_digest;
 use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug)]
 pub(crate) struct Offline;
@@ -81,7 +81,13 @@ impl Drop for Progress {
 }
 
 pub(super) fn verified(path: &Path, digest: &str) -> Result<bool> {
-    Ok(path.try_exists()? && file_digest(path)? == digest)
+    Ok(path.try_exists()? && sha256(fs::File::open(path)?)? == digest)
+}
+
+pub(super) fn sha256(mut input: impl io::Read) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    io::copy(&mut input, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn length(path: &Path) -> io::Result<u64> {
@@ -235,4 +241,5 @@ fn transfer(
 }
 
 #[cfg(test)]
+#[path = "download/tests.rs"]
 mod tests;

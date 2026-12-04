@@ -47,13 +47,7 @@ mkdir -p "$fresh/self" "$fresh/workspace" "$fresh/cache" "$fresh/ai"
 if [ "$dev" = true ]; then
     (
         cd "$project_dir"
-        command -v python3 >/dev/null || { echo 'Python 3 is required for --dev.' >&2; exit 1; }
-        rustc_info=$(rustc -vV)
-        target=$(printf '%s\n' "$rustc_info" | sed -n 's/^host: //p')
-        [ -n "$target" ] || { echo 'Could not determine the Rust host target.' >&2; exit 1; }
-        python3 scripts/prepare_ai.py "$target"
-        cargo install --debug --locked --no-track --path . --root "$stage" --bin zfr \
-            --target "$target" --features bundled-ai
+        cargo install --debug --locked --no-track --path . --root "$stage" --bin zfr --features bundled-ai
     )
     mv "$stage/bin/zfr" "$stage/zfr.tmp"
 elif [ -n "$binary" ]; then
