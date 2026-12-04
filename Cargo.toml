@@ -5,6 +5,8 @@ edition = "2024"
 
 [features]
 bundled-ai = []
+mkl = ["candle-core/mkl"]
+accelerate = ["candle-core/accelerate"]
 
 [build-dependencies]
 anyhow = "1.0"
