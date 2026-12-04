@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 pub const MODEL: &str = "BAAI/bge-small-zh-v1.5";
 pub const DIM: usize = 512;
+pub(super) const INDEX_VERSION: &str = "1.1";
 
 #[derive(Serialize, Deserialize)]
 pub struct Index {
@@ -23,6 +24,8 @@ pub struct Record {
     pub name: String,
     pub category: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body_excerpt: String,
     pub tags: Vec<String>,
     pub entrypoint: String,
     pub usage: String,
@@ -35,7 +38,7 @@ pub struct Record {
 impl Index {
     pub fn new(commit: String, tools: Vec<Record>) -> Self {
         Self {
-            version: "1.0".into(),
+            version: INDEX_VERSION.into(),
             last_git_commit: commit,
             model_name: MODEL.into(),
             tools,
@@ -43,6 +46,10 @@ impl Index {
     }
 
     pub fn read(ai: &Path) -> Result<Option<Self>> {
+        Ok(Self::read_cache(ai)?.filter(|index| index.version == INDEX_VERSION))
+    }
+
+    pub(super) fn read_cache(ai: &Path) -> Result<Option<Self>> {
         let file = match File::open(ai.join("index.json")) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -51,7 +58,7 @@ impl Index {
         let index: Self = serde_json::from_reader(BufReader::new(file))
             .context("invalid index.json; run zfr update --rebuild")?;
         ensure!(
-            index.version == "1.0" && index.model_name == MODEL,
+            matches!(index.version.as_str(), "1.0" | INDEX_VERSION) && index.model_name == MODEL,
             "incompatible index; run zfr update --rebuild"
         );
         for tool in &index.tools {

@@ -15,7 +15,7 @@ pub(crate) struct Offline;
 
 impl fmt::Display for Offline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("所有下载源均不可用，请检查网络、代理或 ZFR_MIRROR_URL")
+        f.write_str("Could not reach any download source. Check your connection, proxy settings, or ZFR_MIRROR_URL.")
     }
 }
 impl std::error::Error for Offline {}
@@ -24,11 +24,11 @@ impl std::error::Error for Offline {}
 pub(super) fn sources(filename: &str, upstream: [String; 2]) -> Result<Vec<String>> {
     let mut urls = Vec::new();
     if let Some(raw) = env::var_os("ZFR_MIRROR_URL").filter(|v| !v.is_empty()) {
-        let mut base = url::Url::parse(raw.to_str().context("ZFR_MIRROR_URL 需要 UTF-8 URL")?)
-            .context("ZFR_MIRROR_URL 无效")?;
+        let mut base = url::Url::parse(raw.to_str().context("ZFR_MIRROR_URL must be valid UTF-8")?)
+            .context("invalid URL in ZFR_MIRROR_URL")?;
         ensure!(
             matches!(base.scheme(), "https" | "http") && base.host().is_some(),
-            "ZFR_MIRROR_URL 需要 HTTP(S) 地址"
+            "ZFR_MIRROR_URL must be an HTTP or HTTPS URL with a hostname"
         );
         base.path_segments_mut()
             .expect("HTTP URL")
@@ -52,7 +52,7 @@ impl Progress {
             self.started = true;
             self.tty = io::stderr().is_terminal();
             if !self.tty {
-                eprintln!("正在初始化离线语义引擎，仅需一次…");
+                eprintln!("Downloading resources for offline search...");
             }
         }
         if self.tty {
@@ -61,7 +61,7 @@ impl Progress {
             let mut out = io::stderr().lock();
             let _ = write!(
                 out,
-                "\r正在初始化离线语义引擎  [{}{}] {:3}%  {} ({:.1} MB)\x1b[K",
+                "\rSetting up offline search  [{}{}] {:3}%  {} ({:.1} MB)\x1b[K",
                 "=".repeat(bars),
                 " ".repeat(20 - bars),
                 pct,
@@ -142,7 +142,7 @@ pub(super) fn fetch(
                     discard(&part)?;
                     continue;
                 }
-                Some(23) => bail!("无法写入下载缓存 {}", dir.display()),
+                Some(23) => bail!("cannot write to the download cache at {}", dir.display()),
                 Some(63) => {
                     bad_checksum = true;
                     discard(&part)?;
@@ -153,7 +153,7 @@ pub(super) fn fetch(
         }
     }
     if bad_checksum {
-        bail!("{label} 完整性校验失败，未安装该资源");
+        bail!("could not install {label} because it failed the integrity check");
     }
     Err(Offline.into())
 }
@@ -219,7 +219,7 @@ fn transfer(
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .context("初始化资源需要 curl")?;
+        .context("could not start curl to download search resources")?;
     progress.show(label, length(part)?, size);
     if progress.tty {
         while child.try_wait()?.is_none() {

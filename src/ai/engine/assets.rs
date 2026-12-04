@@ -115,7 +115,7 @@ impl<'a> Resolver<'a> {
         }
         ensure!(
             verified(stage.path(), &spec.library_sha256)?,
-            "ONNX Runtime 动态库 SHA256 校验失败"
+            "SHA-256 checksum mismatch for the ONNX Runtime library"
         );
         stage.as_file().sync_all()?;
         stage.persist(&dest)?;

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::{
     card,
     engine::Engine,
-    store::{Index, Record},
+    store::{INDEX_VERSION, Index, Record},
 };
 use crate::{config::Config, types::Tool, workspace};
 
@@ -47,7 +47,10 @@ pub fn build(config: &Config, force: bool, engine: &mut Option<Engine>) -> Resul
     let ai = config.root.join("ai");
     let root = config.workspace();
     let commit = workspace_commit(&root)?;
-    let previous = if force { None } else { Index::read(&ai)? };
+    let previous = if force { None } else { Index::read_cache(&ai)? };
+    let upgrade = previous
+        .as_ref()
+        .is_some_and(|index| index.version != INDEX_VERSION);
     let same_commit = previous
         .as_ref()
         .is_some_and(|index| index.last_git_commit == commit);
@@ -67,28 +70,34 @@ pub fn build(config: &Config, force: bool, engine: &mut Option<Engine>) -> Resul
             .context("non-UTF-8 entry point")?
             .replace(std::path::MAIN_SEPARATOR, "/");
         let (hash, prefix) = snapshot(&root.join(entry))?;
+        // The older index embedded the same summary except for the body excerpt.
+        let refreshed = upgrade.then(|| card::extract(&tool, path.clone(), hash.clone(), &prefix));
         if let Some(old) = cache
             .remove(&tool.id())
             .filter(|r| r.file_hash == hash && r.entrypoint == path)
+            .filter(|r| {
+                refreshed
+                    .as_ref()
+                    .is_none_or(|card| card.body_excerpt == r.body_excerpt)
+            })
         {
             records.push(old);
             reused += 1;
             continue;
         }
-        let mut record = card::extract(&tool, path, hash, &prefix);
-        if engine.is_none() {
-            *engine = Some(Engine::load(&ai)?);
-        }
-        record.embedding = engine
-            .as_mut()
-            .unwrap()
+        let mut record = refreshed.unwrap_or_else(|| card::extract(&tool, path, hash, &prefix));
+        let model = match engine {
+            Some(model) => model,
+            None => engine.insert(Engine::load(&ai)?),
+        };
+        record.embedding = model
             .embed(&card::summary(&record))
             .with_context(|| format!("cannot embed {}", record.id))?;
         records.push(record);
     }
     let index = Index::new(commit, records);
     let embedded = index.tools.len() - reused;
-    if !same_commit || embedded > 0 || !cache.is_empty() {
+    if upgrade || !same_commit || embedded > 0 || !cache.is_empty() {
         index.save(&ai)?;
     }
     eprintln!(

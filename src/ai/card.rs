@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::store::Record;
 use crate::types::Tool;
 
@@ -90,6 +92,11 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
     if description.is_empty() {
         description = clean(&comments.join(" "), 320);
     }
+    let body_excerpt = if description.chars().any(is_han) {
+        String::new()
+    } else {
+        body_excerpt(&text)
+    };
     if description.is_empty() {
         description = if commands.is_empty() {
             tool.id()
@@ -130,6 +137,7 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
         name: tool.action.clone(),
         category: tool.category.clone(),
         description,
+        body_excerpt,
         tags,
         usage,
         entrypoint,
@@ -137,6 +145,20 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
         extracted_commands: commands,
         embedding: Vec::new(),
     }
+}
+
+fn is_han(ch: char) -> bool {
+    matches!(ch, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{20000}'..='\u{2fa1f}' | '\u{30000}'..='\u{323af}')
+}
+
+fn body_excerpt(text: &str) -> String {
+    let phrases: Vec<_> = text
+        .split(['\n', '"', '\'', '`', '#'])
+        .map(str::trim)
+        .filter(|phrase| phrase.chars().any(is_han))
+        .take(4)
+        .collect();
+    clean(&phrases.join(" "), 320)
 }
 
 fn clean(text: &str, limit: usize) -> String {
@@ -206,12 +228,28 @@ fn extract_commands(line: &str, commands: &mut Vec<String>) {
 }
 
 pub fn summary(tool: &Record) -> String {
+    let description = match tool.body_excerpt.as_str() {
+        "" => Cow::Borrowed(tool.description.as_str()),
+        body => Cow::Owned(format!("{body}\n{}", tool.description)),
+    };
     format!(
         "分类: {} | 工具: {} | 功能: {} | 标签: {} | 核心命令特征: {}",
         tool.category,
         tool.name,
-        tool.description,
+        description,
         tool.tags.join(", "),
         tool.extracted_commands.join(", ")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::body_excerpt;
+
+    #[test]
+    fn extracts_chinese_body_text_with_embedded_command_names() {
+        let script = "task_name = \"设置 Git 作者\"\n";
+        assert_eq!(body_excerpt(script), "设置 Git 作者");
+        assert!(body_excerpt("#!/bin/sh\nexit 0").is_empty());
+    }
 }

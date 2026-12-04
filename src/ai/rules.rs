@@ -45,7 +45,7 @@ pub(super) fn keyword(tool: &Record, query: &str) -> bool {
 
 pub(super) fn show(tool: &Record) {
     println!(
-        "精确匹配  {}  {}\n          {}",
+        "Exact match  {}  {}\n             {}",
         tool.id, tool.description, tool.usage
     );
 }

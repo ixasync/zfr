@@ -37,7 +37,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
             return Ok(());
         }
     } else {
-        // A scoped query such as git乱码 only needs headers from its category.
+        // A category-prefixed query only needs headers from that category.
         let mut found = None;
         for tool in tools
             .iter()
@@ -94,18 +94,16 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         }
         Err(e) => return Err(e),
     };
+    let units = query_units(&normalized);
     let mut results = Vec::new();
     for record in &records {
         if !visible.contains(std::path::Path::new(&record.entrypoint)) {
             continue;
         }
-        let keyword = keyword_score(&normalized, record);
-        let score = match &vector {
-            Some(v) => 0.65 * cosine(v, &record.embedding) + 0.35 * keyword,
-            None if keyword > 0. => keyword,
-            None => continue,
-        };
-        results.push((score, record));
+        let similarity = vector.as_ref().map(|v| cosine(v, &record.embedding));
+        if let Some(score) = hybrid_score(&normalized, &units, &search_text(record), similarity) {
+            results.push((score, record));
+        }
     }
     results.sort_by(|(a, x), (b, y)| b.total_cmp(a).then_with(|| x.id.cmp(&y.id)));
     ensure!(!results.is_empty(), "no tool matches: {query}");
@@ -123,7 +121,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
 }
 
 fn offline_notice() {
-    eprintln!("离线资源暂不可用，已使用本地关键词和拼音检索。");
+    eprintln!("Semantic search is unavailable. Using local keyword and pinyin search.");
 }
 
 const SYNONYMS: &[&[&str]] = &[
@@ -144,15 +142,19 @@ const SYNONYMS: &[&[&str]] = &[
     &["process", "进程", "进程列表"],
 ];
 
-fn keyword_score(query: &str, tool: &Record) -> f32 {
-    let text = format!(
-        "{} {} {} {}",
+fn search_text(tool: &Record) -> String {
+    format!(
+        "{} {} {} {} {}",
         tool.id,
         tool.description,
         tool.tags.join(" "),
-        tool.extracted_commands.join(" ")
+        tool.extracted_commands.join(" "),
+        tool.body_excerpt
     )
-    .to_lowercase();
+    .to_lowercase()
+}
+
+fn phrase_score(query: &str, text: &str) -> f32 {
     if text.contains(query) {
         return 1.;
     }
@@ -183,18 +185,66 @@ fn keyword_score(query: &str, tool: &Record) -> f32 {
             score = score.max(0.8);
         }
     }
+    score
+}
+
+fn query_units(query: &str) -> Vec<String> {
     let mut units = Vec::new();
-    for word in query
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-    {
-        if word.is_ascii() || word.chars().count() < 2 {
-            units.push(word.to_owned());
-        } else {
-            let chars: Vec<_> = word.chars().collect();
-            units.extend(chars.windows(2).map(|w| w.iter().collect()));
+    for word in query.split(|ch: char| !ch.is_alphanumeric()) {
+        let chars: Vec<_> = word.chars().collect();
+        for run in chars.chunk_by(|a, b| a.is_ascii() == b.is_ascii()) {
+            if run[0].is_ascii() || run.len() == 1 {
+                units.push(run.iter().collect());
+            } else {
+                units.extend(run.windows(2).map(|pair| pair.iter().collect::<String>()));
+            }
         }
     }
-    let hits = units.iter().filter(|w| text.contains(*w)).count();
-    score.max(0.75 * hits as f32 / units.len().max(1) as f32)
+    units
+}
+
+fn hybrid_score(query: &str, units: &[String], text: &str, similarity: Option<f32>) -> Option<f32> {
+    let hits = units
+        .iter()
+        .filter(|unit| text.contains(unit.as_str()))
+        .count();
+    let coverage = hits as f32 / units.len().max(1) as f32;
+    let keyword = phrase_score(query, text).max(0.75 * coverage);
+    let base = match similarity {
+        Some(cosine) => 0.65 * cosine + 0.35 * keyword,
+        None if keyword > 0. => keyword,
+        None => return None,
+    };
+    let ascii_terms = units.iter().filter(|unit| unit.is_ascii());
+    let count = ascii_terms.clone().count();
+    if count > 0 && count < units.len() {
+        let hits = ascii_terms
+            .filter(|term| {
+                text.split(|ch: char| !ch.is_ascii_alphanumeric())
+                    .any(|word| word == term.as_str())
+            })
+            .count();
+        let literal = hits as f32 / count as f32;
+        // With one ASCII query term, even the weakest whole-word hit outranks a miss.
+        return Some(0.55 * literal + 0.45 * base.max(0.));
+    }
+    Some(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_query_prioritizes_a_whole_ascii_term() {
+        let query = "git设置作者";
+        let units = query_units(query);
+        assert_eq!(units, ["git", "设置", "置作", "作者"]);
+        for (low, high) in [(Some(-1.), Some(1.)), (None, None)] {
+            let matched = hybrid_score(query, &units, "git-author", low);
+            let incidental = hybrid_score(query, &units, "test/showme digital 设置作者", high);
+            assert!(matches!((matched, incidental), (Some(a), Some(b)) if a > b));
+        }
+        assert_eq!(hybrid_score(query, &units, "test/showme", None), None);
+    }
 }
