@@ -6,8 +6,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const MODEL: &str = "BAAI/bge-small-zh-v1.5";
-pub const DIM: usize = 512;
+pub const MODEL: &str = "BAAI/bge-base-zh-v1.5";
+pub const DIM: usize = 768;
 pub(super) const INDEX_VERSION: &str = "1.1";
 
 #[derive(Serialize, Deserialize)]
@@ -57,8 +57,11 @@ impl Index {
         };
         let index: Self = serde_json::from_reader(BufReader::new(file))
             .context("invalid index.json; run zfr update")?;
+        if index.model_name != MODEL {
+            return Ok(None);
+        }
         ensure!(
-            matches!(index.version.as_str(), "1.0" | INDEX_VERSION) && index.model_name == MODEL,
+            matches!(index.version.as_str(), "1.0" | INDEX_VERSION),
             "incompatible index; run zfr update"
         );
         for tool in &index.tools {
@@ -90,11 +93,37 @@ impl Index {
 }
 
 pub fn model_dir(ai: &Path) -> PathBuf {
-    ai.join("models/bge-small-zh-v1.5")
+    ai.join("models/bge-base-zh-v1.5")
 }
 
 pub fn file_digest(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
     Ok(format!("{:x}", hash.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_model_index_is_a_cache_miss() -> Result<()> {
+        let ai = tempfile::tempdir()?;
+        let tool = crate::types::Tool {
+            category: "git".into(),
+            action: "encoding".into(),
+            entrypoint: None,
+        };
+        let mut record =
+            crate::ai::card::extract(&tool, "git/encoding/run.py".into(), String::new(), b"");
+        record.embedding = vec![0.; 512];
+        record.embedding[0] = 1.;
+        let mut index = Index::new(String::new(), vec![record]);
+        index.model_name = "BAAI/bge-small-zh-v1.5".into();
+        index.save(ai.path())?;
+
+        assert!(Index::read(ai.path())?.is_none());
+        assert!(Index::read_cache(ai.path())?.is_none());
+        Ok(())
+    }
 }

@@ -2,7 +2,6 @@
 import json
 import math
 import os
-from pathlib import Path
 import shutil
 import socketserver
 import subprocess
@@ -11,6 +10,7 @@ import tarfile
 import tempfile
 import threading
 import zipfile
+from pathlib import Path
 
 
 def check(package, directory, proxy):
@@ -42,13 +42,15 @@ def check(package, directory, proxy):
 
     ai = root / "ai"
     index = ai / "index.json"
-    assert "git/encoding" in query("git乱码")
+    assert "git/encoding" in query("encoding")
     assert not (ai / "assets.lock").exists() and not index.exists()
-    assert "git/encoding" in query("怎样让文件名变得可读")
-    records = json.loads(index.read_text(encoding="utf-8"))["tools"]
+    assert "git/encoding" in query("Git 文件名乱码的显示设置")
+    data = json.loads(index.read_text(encoding="utf-8"))
+    assert data["model_name"] == "BAAI/bge-base-zh-v1.5"
+    records = data["tools"]
     assert len(records) == 1
     v = records[0]["embedding"]
-    assert len(v) == 512 and abs(math.sqrt(sum(x*x for x in v))-1) < 1e-5
+    assert len(v) == 768 and abs(math.sqrt(sum(x * x for x in v)) - 1) < 1e-5
     libs = [p for p in (ai / "runtime").rglob("*") if p.is_file()]
     assert len(libs) == 1 and not (ai / "models").exists()
     stamp = libs[0].stat().st_mtime_ns
@@ -74,7 +76,9 @@ def main():
             server.shutdown()
             thread.join()
     assert not requests, "Release attempted to access the network"
-    print("Verified packaged CLI: exact match, offline 512-dimensional inference, cached runtime, zero proxy requests.")
+    print(
+        "Verified packaged CLI: exact match, offline 768-dimensional inference, cached runtime, zero proxy requests."
+    )
 
 
 if __name__ == "__main__":

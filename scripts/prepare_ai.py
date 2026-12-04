@@ -1,12 +1,12 @@
 """Stage verified inputs for cargo build --features bundled-ai --target TRIPLE."""
 import argparse
 import hashlib
-from http.client import IncompleteRead
 import json
 import os
-from pathlib import Path
 import shutil
 import tempfile
+from http.client import IncompleteRead
+from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -70,7 +70,10 @@ def prepare(target):
             shutil.copyfileobj(src, out)
         if digest(lib) != spec["library_sha256"]:
             raise SystemExit("Extracted ONNX Runtime has an unexpected SHA256")
-        notices = [b"BAAI/bge-small-zh-v1.5 (Xenova quantized ONNX export)", (ROOT / "resources/BGE-LICENSE").read_bytes()]
+        notices = [
+            b"BAAI/bge-base-zh-v1.5 (Xenova quantized ONNX export)",
+            (ROOT / "resources/BGE-LICENSE").read_bytes(),
+        ]
         for name in ("onnxruntime/LICENSE", "onnxruntime/ThirdPartyNotices.txt"):
             notices.extend([name.encode(), archive.read(name)])
         notice = b"\n\n".join(notices)
