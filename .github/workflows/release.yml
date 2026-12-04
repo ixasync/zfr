@@ -50,7 +50,7 @@ jobs:
           dry-run-intended: true
       - name: Verify the packaged executable offline
         if: matrix.target != 'aarch64-unknown-linux-gnu'
-        run: python scripts/check_offline_release.py ${{ matrix.asset }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+        run: python .github/ci/check_offline_release.py ${{ matrix.asset }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: zfr-linux-arm64
-      - run: python3 scripts/check_offline_release.py zfr-linux-arm64.tar.gz
+      - run: python3 .github/ci/check_offline_release.py zfr-linux-arm64.tar.gz
 
   release:
     name: Publish complete release
