@@ -14,6 +14,11 @@ use tokenizers::Tokenizer;
 
 use super::store::{BilingualAssets, LanguageAsset};
 
+#[cfg(feature = "mkl")]
+unsafe extern "C" {
+    fn MKL_Set_Num_Threads(threads: std::ffi::c_int);
+}
+
 pub struct Engine {
     tokenizer: Tokenizer,
     model: ModelWeights,
@@ -246,8 +251,15 @@ fn configure_threads(ai: &Path) -> Result<()> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => maximum,
                 Err(error) => return Err(format!("cannot read {}: {error}", settings.display())),
             };
+            let threads = configured.min(maximum);
+            #[cfg(feature = "mkl")]
+            {
+                let mkl_threads = std::ffi::c_int::try_from(threads).unwrap_or(i32::MAX);
+                // SAFETY: Called once before model loading, with a positive thread count.
+                unsafe { MKL_Set_Num_Threads(mkl_threads) };
+            }
             rayon::ThreadPoolBuilder::new()
-                .num_threads(configured.min(maximum))
+                .num_threads(threads)
                 .build_global()
                 .map_err(|error| format!("cannot configure AI threads: {error}"))
         })
