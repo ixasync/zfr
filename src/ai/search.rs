@@ -17,18 +17,35 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     let ai = config.root.join("ai");
     let normalized = query.to_lowercase();
     if let Some(tool) = rules::named(tools, &normalized) {
-        rules::show(&builder::read_card(
-            config,
-            tool,
-            tool.entrypoint.as_ref().unwrap(),
-        )?);
+        let entry = tool
+            .entrypoint
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("{} has no entry point for this platform", tool.id()))?;
+        rules::show(&builder::read_card(config, tool, entry)?);
         return Ok(());
     }
-    let visible: HashSet<_> = tools
+    let scope = tools
         .iter()
+        .map(|tool| tool.category.as_str())
+        .filter(|category| rules::category_term(&normalized, category).is_some())
+        .max_by_key(|category| category.len());
+    let eligible = tools
+        .iter()
+        .filter(|tool| scope.is_none_or(|category| tool.category == category));
+    let visible: HashSet<_> = eligible
+        .clone()
         .filter_map(|t| t.entrypoint.as_deref())
         .collect();
-    let previous = Index::read(&ai)?;
+    if let Some(category) = scope {
+        ensure!(
+            !visible.is_empty(),
+            "no tools in {category} have an entry point for this platform"
+        );
+    }
+    let current_index = || -> Result<Option<Index>> {
+        Ok(Index::read(&ai)?.filter(|index| covers_entries(index, &visible)))
+    };
+    let previous = current_index()?;
     if let Some(index) = &previous {
         if let Some(hit) = rules::unique(index.tools.iter().filter(|r| {
             visible.contains(std::path::Path::new(&r.entrypoint)) && rules::keyword(r, &normalized)
@@ -39,10 +56,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     } else {
         // A category-prefixed query only needs headers from that category.
         let mut found = None;
-        for tool in tools
-            .iter()
-            .filter(|t| rules::category_term(&normalized, &t.category).is_some())
-        {
+        for tool in eligible.clone().filter(|_| scope.is_some()) {
             let Some(entry) = &tool.entrypoint else {
                 continue;
             };
@@ -65,7 +79,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         Some(index) => Ok(index),
         None => {
             let _lock = config.lock().map_err(anyhow::Error::msg)?;
-            match Index::read(&ai)? {
+            match current_index()? {
                 Some(index) => Ok(index),
                 None => builder::build(config, false, &mut engine),
             }
@@ -118,6 +132,15 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn covers_entries(index: &Index, visible: &HashSet<&std::path::Path>) -> bool {
+    let indexed: HashSet<_> = index
+        .tools
+        .iter()
+        .map(|record| std::path::Path::new(&record.entrypoint))
+        .collect();
+    visible.is_subset(&indexed)
 }
 
 fn offline_notice() {

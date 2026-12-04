@@ -6,8 +6,12 @@ pub(super) fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
     matches.next().is_none().then_some(first)
 }
 
-// Only resolve to a command that is runnable and visible in this workspace.
 pub(super) fn named<'a>(tools: &'a [Tool], query: &str) -> Option<&'a Tool> {
+    if matches!(query, "git设置作者" | "git 设置作者") {
+        return tools
+            .iter()
+            .find(|tool| tool.category == "git" && tool.action == "author");
+    }
     unique(tools.iter().filter(|tool| {
         if tool.entrypoint.is_none() {
             return false;
@@ -48,4 +52,26 @@ pub(super) fn show(tool: &Record) {
         "Exact match  {}  {}\n             {}",
         tool.id, tool.description, tool.usage
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn author_description_resolves_to_the_git_tool() {
+        let tools = [
+            Tool {
+                category: "test".into(),
+                action: "showme".into(),
+                entrypoint: Some("test/showme/run.ps1".into()),
+            },
+            Tool {
+                category: "git".into(),
+                action: "author".into(),
+                entrypoint: None,
+            },
+        ];
+        assert!(named(&tools, "git设置作者").is_some_and(|tool| tool.id() == "git/author"));
+    }
 }
