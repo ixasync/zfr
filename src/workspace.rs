@@ -186,20 +186,67 @@ pub fn remove_local(config: &Config, alias: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Order matches the command runner's platform preference.
+// Order matches the command runner's platform preference.
+const WINDOWS_ENTRIES: &[&str] = &["run.exe", "run.ps1", "run.bat", "run.py"];
+const UNIX_ENTRIES: &[&str] = &["run", "run.sh", "run.py"];
 const PLATFORM_ENTRIES: &[&str] = if cfg!(windows) {
-    &["run.exe", "run.ps1", "run.bat", "run.py"]
+    WINDOWS_ENTRIES
 } else {
-    &["run", "run.sh", "run.py"]
+    UNIX_ENTRIES
 };
 
 pub fn scan(config: &Config) -> Result<Vec<Tool>, String> {
     let root = config.workspace();
-    discover(&root, &hidden_tools(config)?)
+    discover(&root, &hidden_tools(config)?, PLATFORM_ENTRIES)
         .map_err(|e| format!("cannot scan {}: {e}", root.display()))
 }
 
-fn discover(root: &Path, hidden: &BTreeSet<String>) -> std::io::Result<Vec<Tool>> {
+pub struct ListedTool {
+    pub tool: Tool,
+    pub windows: bool,
+    pub unix: bool,
+}
+
+pub fn list(config: &Config) -> Result<Vec<ListedTool>, String> {
+    let root = config.workspace();
+    let hidden = hidden_tools(config)?;
+    let mut listed = BTreeMap::new();
+    // Discover the host first so descriptions can use the same entry as the runner.
+    for windows in [cfg!(windows), !cfg!(windows)] {
+        let preferred = if windows {
+            WINDOWS_ENTRIES
+        } else {
+            UNIX_ENTRIES
+        };
+        let tools = discover(&root, &hidden, preferred)
+            .map_err(|e| format!("cannot scan {}: {e}", root.display()))?;
+        for mut tool in tools {
+            let supported = tool.entrypoint.is_some();
+            if windows != cfg!(windows) {
+                tool.entrypoint = None;
+            }
+            let row = listed
+                .entry((tool.category.clone(), tool.action.clone()))
+                .or_insert_with(|| ListedTool {
+                    tool,
+                    windows: false,
+                    unix: false,
+                });
+            if windows {
+                row.windows = supported;
+            } else {
+                row.unix = supported;
+            }
+        }
+    }
+    Ok(listed.into_values().collect())
+}
+
+fn discover(
+    root: &Path,
+    hidden: &BTreeSet<String>,
+    preferred: &[&str],
+) -> std::io::Result<Vec<Tool>> {
     let mut tools = Vec::new();
     for category in fs::read_dir(root)? {
         let category = category?;
@@ -218,7 +265,7 @@ fn discover(root: &Path, hidden: &BTreeSet<String>) -> std::io::Result<Vec<Tool>
             }
             let relative = Path::new(&name).join(&filename);
             let (action, priority, entry) = if kind.is_dir() && has_entry(&item.path()) {
-                let entry = PLATFORM_ENTRIES
+                let entry = preferred
                     .iter()
                     .find(|entry| regular_file(&item.path().join(entry)))
                     .map(|entry| relative.join(entry));
@@ -227,7 +274,7 @@ fn discover(root: &Path, hidden: &BTreeSet<String>) -> std::io::Result<Vec<Tool>
                 let Some((stem, ext)) = filename.rsplit_once('.') else {
                     continue;
                 };
-                let Some(rank) = PLATFORM_ENTRIES
+                let Some(rank) = preferred
                     .iter()
                     .position(|entry| entry.strip_prefix("run.") == Some(ext))
                 else {
@@ -375,4 +422,63 @@ fn first_comment(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_reports_platforms_without_changing_host_discovery() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let config = Config {
+            root: temporary.path().to_path_buf(),
+        };
+        let root = config.workspace();
+        fs::create_dir_all(root.join("git/author"))?;
+        for file in [
+            "git/author/run.sh",
+            "git/author.ps1", // The packaged tool takes precedence on both platforms.
+            "git/showme.ps1",
+            "git/shared.py",
+        ] {
+            fs::write(root.join(file), [])?;
+        }
+        let listed = list(&config).map_err(anyhow::Error::msg)?;
+        let platforms: Vec<_> = listed
+            .iter()
+            .map(|row| (row.tool.action.as_str(), row.windows, row.unix))
+            .collect();
+        assert_eq!(
+            platforms,
+            [
+                ("author", false, true),
+                ("shared", true, true),
+                ("showme", true, false),
+            ]
+        );
+        let indexed: Vec<_> = scan(&config)
+            .map_err(anyhow::Error::msg)?
+            .into_iter()
+            .filter_map(|tool| tool.entrypoint)
+            .collect();
+        let listed_entries: Vec<_> = listed
+            .into_iter()
+            .filter_map(|row| row.tool.entrypoint)
+            .collect();
+        let expected = if cfg!(windows) {
+            [
+                PathBuf::from("git/shared.py"),
+                PathBuf::from("git/showme.ps1"),
+            ]
+        } else {
+            [
+                PathBuf::from("git/author/run.sh"),
+                PathBuf::from("git/shared.py"),
+            ]
+        };
+        assert_eq!(indexed, expected);
+        assert_eq!(listed_entries, expected);
+        Ok(())
+    }
 }

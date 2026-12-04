@@ -1,6 +1,6 @@
 use crate::{ai, config::Config, download, runner, setup, types::Tool, workspace};
 use clap::{Parser, Subcommand, error::ErrorKind};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -29,7 +29,7 @@ enum Commands {
         /// Category, or category/action to choose a custom command name
         alias: Option<String>,
     },
-    /// List available workspace commands
+    /// List workspace commands and their supported platforms
     List,
     /// Remove a command locally, or publish its deletion
     Remove {
@@ -165,6 +165,7 @@ pub fn run() -> Result<(), String> {
             }
             return workspace::remove_local(&config, &name);
         }
+        Some(Commands::List) => return show_platforms(&config),
         Some(Commands::Publish) => return download::publish(&config, None),
         Some(Commands::Update { target: None }) => return download::update(&config),
         _ => {}
@@ -260,6 +261,43 @@ fn show(config: &Config, tools: &[&Tool], separator: &str) {
             );
         }
     }
+}
+
+fn show_platforms(config: &Config) -> Result<(), String> {
+    let tools = workspace::list(config)?;
+    if tools.is_empty() {
+        println!("No tools found in {}", config.workspace().display());
+        return Ok(());
+    }
+    let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    for row in tools {
+        let platforms = match (row.windows, row.unix) {
+            (true, true) => "Windows, macOS, Linux",
+            (true, false) => "Windows",
+            (false, true) => "macOS, Linux",
+            (false, false) => "None",
+        };
+        let (status, ansi) = if row.tool.entrypoint.is_some() {
+            ("Available", "\x1b[32m")
+        } else {
+            ("Unavailable", "\x1b[33m")
+        };
+        let status = if color {
+            format!("{ansi}{status}\x1b[0m")
+        } else {
+            status.to_owned()
+        };
+        let description = workspace::description(config, &row.tool);
+        print!(
+            "{}-{}  [{status} | {platforms}]",
+            row.tool.category, row.tool.action
+        );
+        if !description.is_empty() {
+            print!("  {description}");
+        }
+        println!();
+    }
+    Ok(())
 }
 
 fn prompt_alias() -> Result<String, String> {
