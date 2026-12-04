@@ -11,4 +11,8 @@ impl Tool {
     pub fn id(&self) -> String {
         format!("{}/{}", self.category, self.action)
     }
+
+    pub fn command(&self) -> String {
+        format!("{}-{}", self.category, self.action)
+    }
 }

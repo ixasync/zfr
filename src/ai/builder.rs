@@ -118,7 +118,7 @@ fn build(config: &Config) -> Result<()> {
         processed += 1;
         eprintln!(
             "Generating search assets ({processed}/{to_generate}): {}",
-            record.id
+            record.command()
         );
         let source = card::source_text(&prefix);
         if source.trim().is_empty() {
@@ -139,7 +139,7 @@ fn build(config: &Config) -> Result<()> {
             Err(error) => {
                 eprintln!(
                     "Could not generate bilingual assets for {}: {error:#}",
-                    record.id
+                    record.command()
                 );
                 failed += 1;
             }

@@ -103,7 +103,7 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
     let comments = clean(&comments.join(" "), 320);
     if description.is_empty() {
         description = if commands.is_empty() {
-            tool.id()
+            tool.command()
         } else {
             format!("{} ({})", tool.action, commands.join(", "))
         };
@@ -112,7 +112,7 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
         push_term(&mut tags, &tool.action, 24);
         push_term(&mut tags, &tool.category, 24);
     }
-    let canonical = format!("zfr {} {}", tool.category, tool.action);
+    let canonical = format!("zfr {}", tool.command());
     let args = usage.split_whitespace().collect::<Vec<_>>();
     let tail = match args.as_slice() {
         ["zfr", category, action, rest @ ..]
@@ -120,6 +120,7 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
         {
             rest
         }
+        ["zfr", command, rest @ ..] if *command == tool.command() => rest,
         [first, rest @ ..]
             if [".sh", ".py", ".ps1", ".bat"]
                 .iter()
@@ -365,6 +366,25 @@ fn extract_commands(line: &str, commands: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_metadata_keeps_arguments_with_either_command_spelling() {
+        let tool = Tool {
+            category: "git".into(),
+            action: "author".into(),
+            entrypoint: None,
+        };
+        for usage in ["zfr git author --name NAME", "zfr git-author --name NAME"] {
+            let script = format!("# @usage: {usage}\nexit 0\n");
+            let record = extract(
+                &tool,
+                "git/author/run.sh".into(),
+                String::new(),
+                script.as_bytes(),
+            );
+            assert_eq!(record.usage, "zfr git-author --name NAME");
+        }
+    }
 
     #[test]
     fn extracts_chinese_body_text_with_embedded_command_names() {

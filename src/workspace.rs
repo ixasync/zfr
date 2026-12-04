@@ -179,10 +179,10 @@ pub fn unhide(config: &Config, alias: &str) -> Result<(), String> {
 pub fn remove_local(config: &Config, alias: &str) -> Result<(), String> {
     let _lock = config.lock()?;
     if !has_entry(&config.workspace().join(alias)) {
-        return Err(format!("unknown tool: {alias}"));
+        return Err(format!("unknown tool: {}", alias.replace('/', "-")));
     }
     hide(config, alias)?;
-    println!("Removed {alias} locally.");
+    println!("Removed {} locally.", alias.replace('/', "-"));
     Ok(())
 }
 

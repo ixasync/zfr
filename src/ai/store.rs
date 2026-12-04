@@ -40,6 +40,23 @@ pub struct Record {
     pub extracted_commands: Vec<String>,
 }
 
+impl Record {
+    pub fn command(&self) -> String {
+        format!("{}-{}", self.category, self.name)
+    }
+
+    pub fn display_usage(&self) -> String {
+        let command = format!("zfr {}", self.command());
+        let legacy = format!("zfr {} {}", self.category, self.name);
+        if let Some(rest) = self.usage.strip_prefix(&legacy)
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            return format!("{command}{rest}");
+        }
+        self.usage.clone()
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Pinyin {
     pub full: String,
@@ -182,6 +199,20 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_space_form_usage_displays_hyphenated_command() {
+        let tool = crate::types::Tool {
+            category: "git".into(),
+            action: "author".into(),
+            entrypoint: None,
+        };
+        let mut record =
+            crate::ai::card::extract(&tool, "git/author/run.py".into(), String::new(), b"");
+        record.usage = "zfr git author --name NAME".into();
+        assert_eq!(record.command(), "git-author");
+        assert_eq!(record.display_usage(), "zfr git-author --name NAME");
+    }
 
     #[test]
     fn index_writes_chinese_as_utf8_bytes() -> Result<()> {

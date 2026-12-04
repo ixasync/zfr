@@ -16,7 +16,9 @@ pub(super) fn named<'a>(tools: &'a [Tool], query: &str) -> Option<&'a Tool> {
 pub(super) fn show(tool: &Record) {
     println!(
         "Exact match  {}  {}\n             {}",
-        tool.id, tool.description, tool.usage
+        tool.command(),
+        tool.description,
+        tool.display_usage()
     );
 }
 

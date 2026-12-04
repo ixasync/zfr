@@ -21,7 +21,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         let entry = tool
             .entrypoint
             .as_deref()
-            .with_context(|| format!("{} has no entry point for this platform", tool.id()))?;
+            .with_context(|| format!("{} has no entry point for this platform", tool.command()))?;
         rules::show(&builder::read_card(config, tool, entry)?);
         return Ok(());
     }
@@ -274,9 +274,9 @@ fn show<'a>(records: impl Iterator<Item = &'a Record>, query: &str, details: boo
         println!(
             "{}. {}  {}\n   {}",
             index + 1,
-            record.id,
+            record.command(),
             description(record, chinese),
-            record.usage
+            record.display_usage()
         );
         if details && let Some(assets) = &record.assets {
             let asset = if chinese { &assets.zh } else { &assets.en };

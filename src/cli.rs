@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     about = "ZFR — Zero Friction & Recall",
-    after_help = "Run a tool with zfr <category> <action> or zfr <category>-<action>.\nFind a tool with zfr \"<search query>\".",
+    after_help = "Run a tool with zfr <category>-<action> (zfr <category> <action> also works).\nFind a tool with zfr \"<search query>\".",
     version,
     disable_version_flag = true
 )]
@@ -100,7 +100,7 @@ pub fn run() -> Result<(), String> {
                 None => prompt_alias()?,
             };
             let import = workspace::prepare_import(local_path, &alias)?;
-            println!("Run command: zfr {} {}", import.category, import.action);
+            println!("Run command: zfr {}-{}", import.category, import.action);
             loop {
                 match setup::prompt("Add this tool? [y/N] ")?
                     .to_ascii_lowercase()
@@ -157,7 +157,7 @@ pub fn run() -> Result<(), String> {
             let name = workspace::command_name(category, action)?;
             if *forever {
                 download::publish(&config, Some(&name))?;
-                println!("Permanently removed {name}.");
+                println!("Permanently removed {}.", name.replace('/', "-"));
                 return Ok(());
             }
             return workspace::remove_local(&config, &name);
@@ -185,7 +185,7 @@ pub fn run() -> Result<(), String> {
         if tools.is_empty() {
             println!("No tools found in {}", config.workspace().display());
         } else {
-            show(&config, &tools.iter().collect::<Vec<_>>(), "-");
+            show(&config, &tools.iter().collect::<Vec<_>>());
         }
         return Ok(());
     }
@@ -208,7 +208,7 @@ pub fn run() -> Result<(), String> {
         if category.is_empty() {
             println!("No tools in {name}");
         } else {
-            show(&config, &category, " ");
+            show(&config, &category);
         }
         return Ok(());
     }
@@ -244,16 +244,13 @@ fn initialize_after_display() -> Result<(), String> {
     setup::ensure_workspace(&Config::ensure()?, false, false)
 }
 
-fn show(config: &Config, tools: &[&Tool], separator: &str) {
+fn show(config: &Config, tools: &[&Tool]) {
     for tool in tools {
         let description = workspace::description(config, tool);
         if description.is_empty() {
-            println!("{}{separator}{}", tool.category, tool.action);
+            println!("{}", tool.command());
         } else {
-            println!(
-                "{}{separator}{}  {}",
-                tool.category, tool.action, description
-            );
+            println!("{}  {}", tool.command(), description);
         }
     }
 }
