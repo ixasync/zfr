@@ -126,6 +126,7 @@ pub fn run() -> Result<(), String> {
             }
             let tool_name = format!("{}/{}", import.category, import.action);
             let lock = config.lock()?;
+            let (committer, email) = setup::ensure_commit_identity(&config)?;
             let outcome = workspace::add(&config, import)?;
             let path = match &outcome {
                 workspace::AddOutcome::Added(path) | workspace::AddOutcome::Overwritten(path) => {
@@ -145,9 +146,11 @@ pub fn run() -> Result<(), String> {
                     );
                 }
             }
-            if let Err(error) = ai::builder::schedule(&config) {
-                eprintln!("Tool imported; could not start index update: {error}");
-            }
+            println!("Committer: {committer} <{email}>");
+            crate::progress::report("Updating search index", "Qwen", || {
+                ai::builder::rebuild(&config)
+            })
+            .map_err(|error| format!("tool imported; search index update failed: {error:#}"))?;
             return Ok(());
         }
         Some(Commands::Remove {

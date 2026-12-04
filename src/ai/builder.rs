@@ -138,10 +138,20 @@ fn build(config: &Config) -> Result<()> {
     let mut generated = 0;
     let mut failed = 0;
     let mut without_source = 0;
+    let to_generate = records
+        .iter()
+        .filter(|(_, prefix)| prefix.is_some())
+        .count();
+    let mut processed = 0;
     for (record, prefix) in &mut records {
         let Some(prefix) = prefix.take() else {
             continue;
         };
+        processed += 1;
+        eprintln!(
+            "Generating search assets ({processed}/{to_generate}): {}",
+            record.id
+        );
         let source = card::source_text(&prefix);
         if source.trim().is_empty() {
             without_source += 1;

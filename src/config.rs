@@ -122,7 +122,12 @@ impl Config {
             == Some("embedded"))
     }
 
-    pub fn save_workspace(&self, repo: &str, email: &str, auth: &AuthConfig) -> Result<(), String> {
+    pub fn save_workspace(
+        &self,
+        repo: &str,
+        email: Option<&str>,
+        auth: &AuthConfig,
+    ) -> Result<(), String> {
         let mut table = self.read_table()?;
         let workspace = table
             .entry("workspace".to_owned())
@@ -130,7 +135,9 @@ impl Config {
             .as_table_mut()
             .ok_or("[workspace] must be a TOML table")?;
         workspace.insert("repo".to_owned(), Value::String(repo.to_owned()));
-        workspace.insert("email".to_owned(), Value::String(email.to_owned()));
+        if let Some(email) = email {
+            workspace.insert("email".to_owned(), Value::String(email.to_owned()));
+        }
         let ssh_key_path = auth
             .ssh_key_path
             .as_ref()
@@ -147,38 +154,40 @@ impl Config {
                 workspace.remove(key);
             }
         }
+        self.write_table(&table)
+    }
+
+    pub fn save_email(&self, email: &str) -> Result<(), String> {
+        let mut table = self.read_table()?;
+        let workspace = table
+            .entry("workspace".to_owned())
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .ok_or("[workspace] must be a TOML table")?;
+        workspace.insert("email".to_owned(), Value::String(email.to_owned()));
+        self.write_table(&table)
+    }
+
+    fn write_table(&self, table: &Table) -> Result<(), String> {
         let text =
             toml::to_string_pretty(&table).map_err(|e| format!("cannot encode config: {e}"))?;
-        let temporary = self
-            .root
-            .join(format!("config.toml.{}.tmp", std::process::id()));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&temporary)
+        let mut stage = tempfile::NamedTempFile::new_in(&self.root)
             .map_err(|e| format!("cannot stage config: {e}"))?;
-        let staged = (|| {
+        {
             #[cfg(windows)]
-            protect_windows_config(&temporary)?;
-            file.write_all(text.as_bytes())
+            protect_windows_config(stage.path())?;
+            stage
+                .write_all(text.as_bytes())
                 .map_err(|e| format!("cannot write config: {e}"))?;
-            file.sync_all()
-                .map_err(|e| format!("cannot sync config: {e}"))
-        })();
-        drop(file);
-        let installed = staged.and_then(|()| {
-            fs::rename(&temporary, self.root.join("config.toml"))
-                .map_err(|error| format!("cannot install config: {error}"))
-        });
-        if installed.is_err() {
-            let _ = fs::remove_file(&temporary);
+            stage
+                .as_file()
+                .sync_all()
+                .map_err(|e| format!("cannot sync config: {e}"))?;
         }
-        installed
+        stage
+            .persist(self.root.join("config.toml"))
+            .map_err(|error| format!("cannot install config: {error}"))?;
+        Ok(())
     }
 
     fn read_table(&self) -> Result<Table, String> {

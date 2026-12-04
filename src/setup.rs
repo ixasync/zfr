@@ -25,13 +25,19 @@ pub fn ensure_workspace(config: &Config, reconfigure: bool, prepare: bool) -> Re
             }
             Ok(())
         }
-        repo => configure(config, repo.as_deref(), &settings.auth),
+        repo => configure(
+            config,
+            repo.as_deref(),
+            settings.email.as_deref(),
+            &settings.auth,
+        ),
     }
 }
 
 fn configure(
     config: &Config,
     current_repo: Option<&str>,
+    current_email: Option<&str>,
     current_auth: &AuthConfig,
 ) -> Result<(), String> {
     println!("Set up your workspace.");
@@ -39,13 +45,6 @@ fn configure(
         "We recommend using a new, empty Git repository to manage and sync your scripts and tools."
     );
     let (repo, authentication) = prompt_repository(current_repo)?;
-    let (email, name) = loop {
-        let email = prompt("Git account email for workspace commits: ")?;
-        match commit_identity(&email) {
-            Ok((name, _)) => break (email.clone(), name.to_owned()),
-            Err(message) => eprintln!("{message}"),
-        }
-    };
     let auth = match authentication {
         Authentication::Ssh => configure_ssh()?,
         Authentication::Https => configure_https(
@@ -65,13 +64,14 @@ fn configure(
             git.name()
         )
     })?;
-    download::prepare_workspace(config, &repo, git.as_ref(), Some((&name, &email)))?;
-    config.save_workspace(&repo, &email, &auth)?;
+    let identity = current_email.map(commit_identity).transpose()?;
+    download::prepare_workspace(config, &repo, git.as_ref(), identity)?;
+    config.save_workspace(&repo, current_email, &auth)?;
     println!("Workspace ready at {}", config.workspace().display());
     Ok(())
 }
 
-fn commit_identity(email: &str) -> Result<(&str, &str), String> {
+pub(crate) fn commit_identity(email: &str) -> Result<(&str, &str), String> {
     if let Some((name, domain)) = email.split_once('@') {
         if !name.is_empty()
             && !domain.is_empty()
@@ -84,6 +84,32 @@ fn commit_identity(email: &str) -> Result<(&str, &str), String> {
         }
     }
     Err("Enter a valid Git account email, such as alex@example.com.".into())
+}
+
+pub(crate) fn ensure_commit_identity(config: &Config) -> Result<(String, String), String> {
+    let settings = config.workspace_settings()?;
+    let missing_email = settings.email.is_none();
+    let email = match settings.email {
+        Some(email) => {
+            commit_identity(&email)?;
+            email
+        }
+        None => loop {
+            let email = prompt("Git account email for commits: ")?;
+            match commit_identity(&email) {
+                Ok(_) => break email,
+                Err(message) => eprintln!("{message}"),
+            }
+        },
+    };
+    let name = commit_identity(&email)?.0.to_owned();
+    let git = create_git_wrap(config.force_embedded_git()?, settings.auth);
+    git.set_identity(&config.workspace(), &name, &email)
+        .map_err(|error| format!("cannot configure Git commit identity: {error:#}"))?;
+    if missing_email {
+        config.save_email(&email)?;
+    }
+    Ok((name, email))
 }
 
 fn prompt_repository(current: Option<&str>) -> Result<(String, Authentication), String> {
