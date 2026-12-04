@@ -118,8 +118,10 @@ pub fn update(config: &Config) -> Result<(), String> {
         .map_err(|error| format!("external repository update failed for {url}: {error:#}"))?;
     }
     drop(lock);
-    crate::ai::builder::schedule(config)
-        .map_err(|error| format!("workspace synced; could not start index update: {error}"))
+    crate::progress::report("Updating search index", "Qwen", || {
+        crate::ai::builder::rebuild(config)
+    })
+    .map_err(|error| format!("workspace synced; search index update failed: {error:#}"))
 }
 
 fn update_external(cache: &std::path::Path, url: &str) -> anyhow::Result<()> {

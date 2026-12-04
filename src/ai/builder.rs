@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow};
 use git2::{ErrorCode, Repository};
@@ -57,37 +56,6 @@ pub fn rebuild(config: &Config) -> Result<()> {
     lock.lock()?;
     eprintln!("Updating the search index.");
     build(config)
-}
-
-pub fn schedule(config: &Config) -> io::Result<()> {
-    let log_path = config.root.join("ai/index.log");
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .args(["update", "index-worker"])
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    command.spawn()?;
-    println!(
-        "Index update started in the background. Log: {}",
-        log_path.display()
-    );
-    Ok(())
 }
 
 // The caller holds the index lock. Release the workspace lock after taking a snapshot.

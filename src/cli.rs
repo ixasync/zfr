@@ -42,7 +42,7 @@ enum Commands {
     },
     /// Update the workspace and push its local commits
     Publish,
-    /// Sync repositories and update the local search index in the background
+    /// Sync repositories and rebuild the local search index
     Update {
         #[command(subcommand)]
         target: Option<UpdateTarget>,
@@ -57,8 +57,6 @@ enum UpdateTarget {
     /// Update the installed zfr executable
     #[command(name = "self")]
     Client,
-    #[command(hide = true)]
-    IndexWorker,
 }
 
 pub fn run() -> Result<(), String> {
@@ -81,14 +79,6 @@ pub fn run() -> Result<(), String> {
     }
 
     let config = Config::ensure()?;
-    if matches!(
-        &cli.command,
-        Some(Commands::Update {
-            target: Some(UpdateTarget::IndexWorker)
-        })
-    ) {
-        return ai::builder::rebuild(&config).map_err(|error| format!("{error:#}"));
-    }
     if matches!(
         &cli.command,
         Some(Commands::Update {
