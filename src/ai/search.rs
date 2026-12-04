@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fs::TryLockError;
 
 use anyhow::{Result, ensure};
 use pinyin::ToPinyin;
@@ -28,23 +29,28 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         .iter()
         .filter_map(|t| t.entrypoint.as_deref())
         .collect();
-    let current_index = || -> Result<Option<Index>> {
-        Ok(Index::read(&ai)?.filter(|index| covers_entries(index, &visible)))
-    };
+    let previous = Index::read(&ai);
     let mut engine = None;
-    let index = match current_index()? {
-        Some(index) => Ok(index),
-        None => {
-            let _lock = config.lock().map_err(anyhow::Error::msg)?;
-            match current_index()? {
-                Some(index) => Ok(index),
-                None => builder::build(config, false, &mut engine),
+    let index = match previous {
+        Ok(Some(index)) if covers_entries(&index, &visible) => Ok(Some(index)),
+        other => {
+            let lock = builder::index_lock(config)?;
+            match lock.try_lock() {
+                Ok(()) => match Index::read(&ai)? {
+                    Some(index) if covers_entries(&index, &visible) => Ok(Some(index)),
+                    _ => builder::build(config, false, &mut engine).map(Some),
+                },
+                Err(TryLockError::WouldBlock) => {
+                    eprintln!("Indexing is in progress.");
+                    Ok(other.ok().flatten())
+                }
+                Err(TryLockError::Error(error)) => return Err(error.into()),
             }
         }
     };
     let (records, vector) = match index {
-        Ok(index) if index.tools.is_empty() => (index.tools, None),
-        Ok(index) => {
+        Ok(Some(index)) if index.tools.is_empty() => (index.tools, None),
+        Ok(Some(index)) => {
             let inference = match engine {
                 Some(mut engine) => engine.query(query),
                 None => Engine::load(&ai).and_then(|mut e| e.query(query)),
@@ -59,6 +65,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
             };
             (index.tools, vector)
         }
+        Ok(None) => (builder::offline_cards(config, tools)?, None),
         Err(e) if e.is::<Offline>() => {
             offline_notice();
             (builder::offline_cards(config, tools)?, None)

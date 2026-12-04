@@ -42,11 +42,8 @@ enum Commands {
     },
     /// Update the workspace and push its local commits
     Publish,
-    /// Sync repositories and refresh the local tool search index
+    /// Sync repositories and rebuild the local search index in the background
     Update {
-        /// Recompute every local tool embedding after synchronization
-        #[arg(long)]
-        rebuild: bool,
         #[command(subcommand)]
         target: Option<UpdateTarget>,
     },
@@ -60,6 +57,8 @@ enum UpdateTarget {
     /// Update the installed zfr executable
     #[command(name = "self")]
     Client,
+    #[command(hide = true)]
+    IndexWorker,
 }
 
 pub fn run() -> Result<(), String> {
@@ -82,6 +81,14 @@ pub fn run() -> Result<(), String> {
     }
 
     let config = Config::ensure()?;
+    if matches!(
+        &cli.command,
+        Some(Commands::Update {
+            target: Some(UpdateTarget::IndexWorker)
+        })
+    ) {
+        return ai::builder::rebuild(&config).map_err(|error| format!("{error:#}"));
+    }
     if matches!(
         &cli.command,
         Some(Commands::Update {
@@ -159,10 +166,7 @@ pub fn run() -> Result<(), String> {
             return workspace::remove_local(&config, &name);
         }
         Some(Commands::Publish) => return download::publish(&config, None),
-        Some(Commands::Update {
-            target: None,
-            rebuild,
-        }) => return download::update(&config, *rebuild),
+        Some(Commands::Update { target: None }) => return download::update(&config),
         _ => {}
     }
     let args = match cli.command {

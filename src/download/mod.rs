@@ -1,6 +1,7 @@
 pub mod client;
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::process::{Command, Stdio};
 
 use crate::config::Config;
 use crate::vcs::gitw::{GitWrap, create_git_wrap};
@@ -99,8 +100,8 @@ pub fn publish(config: &Config, permanent_removal: Option<&str>) -> Result<(), S
     Ok(())
 }
 
-pub fn update(config: &Config, rebuild: bool) -> Result<(), String> {
-    let _lock = config.lock()?;
+pub fn update(config: &Config) -> Result<(), String> {
+    let lock = config.lock()?;
     let settings = config.workspace_settings()?;
     let externals = config.external_repositories()?;
     let git = create_git_wrap(config.force_embedded_git()?, settings.auth);
@@ -117,8 +118,40 @@ pub fn update(config: &Config, rebuild: bool) -> Result<(), String> {
         })
         .map_err(|error| format!("external repository update failed for {url}: {error:#}"))?;
     }
-    crate::ai::builder::build(config, rebuild, &mut None)
-        .map_err(|error| format!("workspace synced; indexing failed: {error:#}"))?;
+    drop(lock);
+    let log_path = config.root.join("ai/index.log");
+    start_index_worker(&log_path)
+        .map_err(|error| format!("workspace synced; could not start index rebuild: {error}"))?;
+    println!(
+        "Index rebuild started in the background. Log: {}",
+        log_path.display()
+    );
+    Ok(())
+}
+
+fn start_index_worker(log_path: &std::path::Path) -> std::io::Result<()> {
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(["update", "index-worker"])
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command.spawn()?;
     Ok(())
 }
 

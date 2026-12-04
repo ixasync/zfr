@@ -56,16 +56,16 @@ impl Index {
             Err(e) => return Err(e.into()),
         };
         let index: Self = serde_json::from_reader(BufReader::new(file))
-            .context("invalid index.json; run zfr update --rebuild")?;
+            .context("invalid index.json; run zfr update")?;
         ensure!(
             matches!(index.version.as_str(), "1.0" | INDEX_VERSION) && index.model_name == MODEL,
-            "incompatible index; run zfr update --rebuild"
+            "incompatible index; run zfr update"
         );
         for tool in &index.tools {
             let norm2: f64 = tool.embedding.iter().map(|&x| f64::from(x).powi(2)).sum();
             ensure!(
                 tool.embedding.len() == DIM && (norm2 - 1.).abs() < 1e-4,
-                "invalid embedding for {}; run zfr update --rebuild",
+                "invalid embedding for {}; run zfr update",
                 tool.id
             );
         }

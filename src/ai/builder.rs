@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
@@ -42,8 +42,26 @@ fn workspace_commit(root: &Path) -> Result<String> {
     }
 }
 
-// The caller holds the workspace lock across Git sync / initial scan and index replacement.
+pub(super) fn index_lock(config: &Config) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config.root.join("ai/index.lock"))
+}
+
+pub fn rebuild(config: &Config) -> Result<()> {
+    let lock = index_lock(config)?;
+    lock.lock()?;
+    eprintln!("Rebuilding the search index.");
+    build(config, true, &mut None)?;
+    Ok(())
+}
+
+// The caller holds the index lock. Release the workspace lock after taking a snapshot.
 pub fn build(config: &Config, force: bool, engine: &mut Option<Engine>) -> Result<Index> {
+    let workspace_lock = config.lock().map_err(anyhow::Error::msg)?;
     let ai = config.root.join("ai");
     let root = config.workspace();
     let commit = workspace_commit(&root)?;
@@ -81,11 +99,18 @@ pub fn build(config: &Config, force: bool, engine: &mut Option<Engine>) -> Resul
                     .is_none_or(|card| card.body_excerpt == r.body_excerpt)
             })
         {
-            records.push(old);
+            records.push((old, false));
             reused += 1;
             continue;
         }
-        let mut record = refreshed.unwrap_or_else(|| card::extract(&tool, path, hash, &prefix));
+        let record = refreshed.unwrap_or_else(|| card::extract(&tool, path, hash, &prefix));
+        records.push((record, true));
+    }
+    drop(workspace_lock);
+    for (record, _) in records
+        .iter_mut()
+        .filter(|(_, needs_embedding)| *needs_embedding)
+    {
         let model = match engine {
             Some(model) => model,
             None => engine.insert(Engine::load(&ai)?),
@@ -93,9 +118,11 @@ pub fn build(config: &Config, force: bool, engine: &mut Option<Engine>) -> Resul
         record.embedding = model
             .embed(&card::summary(&record))
             .with_context(|| format!("cannot embed {}", record.id))?;
-        records.push(record);
     }
-    let index = Index::new(commit, records);
+    let index = Index::new(
+        commit,
+        records.into_iter().map(|(record, _)| record).collect(),
+    );
     let embedded = index.tools.len() - reused;
     if upgrade || !same_commit || embedded > 0 || !cache.is_empty() {
         index.save(&ai)?;
