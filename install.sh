@@ -93,6 +93,35 @@ fi
 chmod 755 "$stage/zfr.tmp"
 mv "$stage/zfr.tmp" "$fresh/self/zfr"
 
+settings="$fresh/ai/settings.toml"
+if [ -f "$root_dir/ai/settings.toml" ]; then
+    cp "$root_dir/ai/settings.toml" "$settings"
+else
+    case $(uname -s) in
+        Darwin)
+            physical=$(sysctl -n hw.physicalcpu 2>/dev/null || true)
+            available=$(sysctl -n hw.activecpu 2>/dev/null || true)
+            ;;
+        Linux)
+            physical=''
+            if command -v lscpu >/dev/null 2>&1; then
+                physical=$(lscpu -p=core,socket 2>/dev/null | awk -F, '!/^#/ && NF == 2 { cores[$1 ":" $2] = 1 } END { for (core in cores) count++; if (count) print count }')
+            fi
+            if [ -z "$physical" ] && [ -r /proc/cpuinfo ]; then
+                physical=$(awk '/^physical id[[:space:]]*:/ { socket = $NF } /^core id[[:space:]]*:/ { cores[socket ":" $NF] = 1 } END { for (core in cores) count++; if (count) print count }' /proc/cpuinfo)
+            fi
+            available=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)
+            ;;
+        *) physical=''; available='' ;;
+    esac
+    case $physical in ''|*[!0-9]*) physical=1 ;; esac
+    case $available in ''|*[!0-9]*) available=$physical ;; esac
+    if [ "$physical" -gt "$available" ]; then physical=$available; fi
+    if [ "$physical" -lt 1 ]; then physical=1; fi
+    printf 'threads = %s\n' "$physical" > "$settings"
+    printf 'AI threads: %s (edit %s to change).\n' "$physical" "$root_dir/ai/settings.toml"
+fi
+
 configure_path() {
     path_line='case ":$PATH:" in *":$HOME/.zfr/self:"*) ;; *) export PATH="$HOME/.zfr/self:$PATH" ;; esac'
     login_shell=${SHELL:-sh}

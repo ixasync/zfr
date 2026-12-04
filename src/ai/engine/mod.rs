@@ -5,6 +5,7 @@ mod download;
 mod platform;
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, ensure};
 use candle_core::{Device, Tensor, quantized::gguf_file};
@@ -22,6 +23,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn load(ai: &Path) -> Result<Self> {
+        configure_threads(ai)?;
         let (tokenizer, mut weights) = assets::acquire(ai)?;
         let tokenizer = Tokenizer::from_bytes(tokenizer).map_err(anyhow::Error::msg)?;
         let end = tokenizer
@@ -210,6 +212,48 @@ impl Engine {
         let tokens = Tensor::new(tokens, &Device::Cpu)?.unsqueeze(0)?;
         Ok(self.model.forward(&tokens, offset)?.squeeze(0)?.to_vec1()?)
     }
+}
+
+fn configure_threads(ai: &Path) -> Result<()> {
+    static CONFIGURED: OnceLock<Result<(), String>> = OnceLock::new();
+    CONFIGURED
+        .get_or_init(|| {
+            let maximum = num_cpus::get_physical().max(1).min(num_cpus::get().max(1));
+            let settings = ai.join("settings.toml");
+            let configured = match std::fs::read_to_string(&settings) {
+                Ok(text) => {
+                    let table: toml::Table = toml::from_str(&text)
+                        .map_err(|error| format!("invalid {}: {error}", settings.display()))?;
+                    let threads = table
+                        .get("threads")
+                        .and_then(toml::Value::as_integer)
+                        .ok_or_else(|| {
+                            format!(
+                                "{} must contain a positive threads integer",
+                                settings.display()
+                            )
+                        })?;
+                    usize::try_from(threads)
+                        .ok()
+                        .filter(|threads| *threads > 0)
+                        .ok_or_else(|| {
+                            format!(
+                                "{} must contain a positive threads integer",
+                                settings.display()
+                            )
+                        })?
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => maximum,
+                Err(error) => return Err(format!("cannot read {}: {error}", settings.display())),
+            };
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(configured.min(maximum))
+                .build_global()
+                .map_err(|error| format!("cannot configure AI threads: {error}"))
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 fn escape_chat(text: &str) -> String {

@@ -91,6 +91,22 @@ try {
     }
     if ((Get-Item -LiteralPath $stage).Length -eq 0) { throw 'The binary is empty.' }
 
+    $settings = Join-Path $fresh 'ai\settings.toml'
+    $existingSettings = Join-Path $rootDir 'ai\settings.toml'
+    if (Test-Path -LiteralPath $existingSettings -PathType Leaf) {
+        Copy-Item -LiteralPath $existingSettings -Destination $settings
+    } else {
+        $physical = 0
+        try {
+            $physical = [int]((Get-CimInstance -ClassName Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum)
+        } catch { }
+        $available = [Environment]::ProcessorCount
+        if ($physical -lt 1) { $physical = $available }
+        $threads = [Math]::Max(1, [Math]::Min($physical, $available))
+        [IO.File]::WriteAllText($settings, "threads = $threads`n", [Text.UTF8Encoding]::new($false))
+        Write-Output "AI threads: $threads (edit $existingSettings to change)."
+    }
+
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if (($userPath -split ';') -notcontains $installDir) {
         $newPath = (@($installDir, $userPath) -ne '') -join ';'
