@@ -19,10 +19,14 @@ pub struct WorkspaceSettings {
 }
 
 impl Config {
-    pub fn ensure() -> Result<Self, String> {
+    pub fn root_path() -> Result<PathBuf, String> {
         let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .ok_or("cannot find the home directory")?;
-        let root = PathBuf::from(home).join(".zfr");
+        Ok(PathBuf::from(home).join(".zfr"))
+    }
+
+    pub fn ensure() -> Result<Self, String> {
+        let root = Self::root_path()?;
         for name in ["self", "workspace", "cache", "ai"] {
             let path = root.join(name);
             fs::create_dir_all(&path)
