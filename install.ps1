@@ -53,8 +53,41 @@ try {
             'ARM64' { 'arm64' }
             default { throw "Unsupported CPU architecture: $machine" }
         }
-        $url = "https://github.com/ixasync/zfr/releases/latest/download/zfr-windows-$arch.exe"
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $stage
+        $variant = ''
+        if ($arch -eq 'x86_64') {
+            $detector = Join-Path $workDir 'zfr-cpu-check.exe'
+            $detectorUrl = 'https://github.com/ixasync/zfr/releases/latest/download/zfr-cpu-check-windows-x86_64.exe'
+            $checksum = Join-Path $workDir 'zfr-cpu-check.sha256'
+            $checksumUrl = 'https://github.com/ixasync/zfr/releases/latest/download/zfr-cpu-check-windows-x86_64.sha256'
+            & curl.exe --fail --location --silent --show-error --retry 3 --output $detector $detectorUrl
+            $detectorDownloaded = $LASTEXITCODE -eq 0
+            & curl.exe --fail --location --silent --show-error --retry 3 --output $checksum $checksumUrl
+            if ($detectorDownloaded -and $LASTEXITCODE -eq 0) {
+                $expected = (Get-Content -LiteralPath $checksum -Raw).Trim().Split(' ')[0]
+                $actual = (Get-FileHash -LiteralPath $detector -Algorithm SHA256).Hash
+            } else {
+                $expected = ''
+                $actual = ''
+            }
+            if ($expected -match '^[0-9a-fA-F]{64}$' -and $expected -eq $actual) {
+                try {
+                    $detected = & $detector
+                    if ($LASTEXITCODE -eq 0 -and $detected -eq 'avx2') { $variant = '-avx2' }
+                } catch {
+                    $variant = ''
+                }
+            }
+        }
+        $url = "https://github.com/ixasync/zfr/releases/latest/download/zfr-windows-$arch$variant.exe"
+        & curl.exe --fail --location --silent --show-error --retry 3 --output $stage $url
+        if ($LASTEXITCODE -ne 0 -and $variant) {
+            $variant = ''
+            $url = "https://github.com/ixasync/zfr/releases/latest/download/zfr-windows-$arch.exe"
+            Remove-Item -LiteralPath $stage -ErrorAction SilentlyContinue
+            & curl.exe --fail --location --silent --show-error --retry 3 --output $stage $url
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Cannot download $url" }
+        Write-Output "Selected $(if ($variant) { $variant.TrimStart('-') } else { 'generic' }) binary for Windows $arch."
     }
     if ((Get-Item -LiteralPath $stage).Length -eq 0) { throw 'The binary is empty.' }
 

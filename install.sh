@@ -65,8 +65,29 @@ else
         arm64|aarch64) arch=arm64 ;;
         *) echo 'Unsupported CPU architecture.' >&2; exit 1 ;;
     esac
-    url="https://github.com/ixasync/zfr/releases/latest/download/zfr-$platform-$arch"
-    curl --fail --show-error --silent --location "$url" --output "$stage/zfr.tmp"
+    variant=''
+    if [ "$arch" = x86_64 ]; then
+        if [ "$platform" = linux ] && [ -r /proc/cpuinfo ] &&
+            awk '/^flags[[:space:]]*:/ { seen=1; if ($0 !~ /(^|[[:space:]])avx2([[:space:]]|$)/ || $0 !~ /(^|[[:space:]])fma([[:space:]]|$)/) bad=1 } END { exit !(seen && !bad) }' /proc/cpuinfo; then
+            variant='-avx2'
+        elif [ "$platform" = macos ] &&
+            sysctl -n machdep.cpu.leaf7_features 2>/dev/null | grep -Eq '(^|[[:space:]])AVX2([[:space:]]|$)' &&
+            sysctl -n machdep.cpu.features 2>/dev/null | grep -Eq '(^|[[:space:]])FMA([[:space:]]|$)'; then
+            variant='-avx2'
+        fi
+    fi
+    base="https://github.com/ixasync/zfr/releases/latest/download/zfr-$platform-$arch"
+    if [ -n "$variant" ]; then
+        if ! curl --fail --show-error --silent --location --retry 3 "$base$variant" --output "$stage/zfr.tmp"; then
+            rm -f "$stage/zfr.tmp"
+            variant=''
+            curl --fail --show-error --silent --location --retry 3 "$base" --output "$stage/zfr.tmp"
+        fi
+    else
+        curl --fail --show-error --silent --location --retry 3 "$base" --output "$stage/zfr.tmp"
+    fi
+    variant_label=${variant#-}
+    printf 'Selected %s binary for %s-%s.\n' "${variant_label:-generic}" "$platform" "$arch"
 fi
 [ -s "$stage/zfr.tmp" ] || { echo 'The binary is empty.' >&2; exit 1; }
 chmod 755 "$stage/zfr.tmp"

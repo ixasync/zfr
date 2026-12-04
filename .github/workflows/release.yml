@@ -16,10 +16,13 @@ jobs:
       matrix:
         include:
           - { target: x86_64-unknown-linux-gnu, platform: linux-x86_64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64 }
+          - { target: x86_64-unknown-linux-gnu, platform: linux-x86_64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64-avx2, rustflags: '-C target-feature=+avx2,+fma' }
           - { target: aarch64-unknown-linux-gnu, platform: linux-aarch64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-arm64 }
           - { target: x86_64-apple-darwin, platform: macos-x86_64, runner: macos-15-intel, tool: cargo, asset: zfr-macos-x86_64 }
+          - { target: x86_64-apple-darwin, platform: macos-x86_64, runner: macos-15-intel, tool: cargo, asset: zfr-macos-x86_64-avx2, rustflags: '-C target-feature=+avx2,+fma' }
           - { target: aarch64-apple-darwin, platform: macos-aarch64, runner: macos-15, tool: cargo, asset: zfr-macos-arm64 }
           - { target: x86_64-pc-windows-msvc, platform: windows-x86_64, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64 }
+          - { target: x86_64-pc-windows-msvc, platform: windows-x86_64, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64-avx2, rustflags: '-C target-feature=+avx2,+fma' }
           - { target: aarch64-pc-windows-msvc, platform: windows-aarch64, runner: windows-11-arm, tool: cargo, asset: zfr-windows-arm64 }
     steps:
       - uses: actions/checkout@v4
@@ -32,11 +35,13 @@ jobs:
         with:
           python-version: '3.12'
       - name: Check mirror failover and HTTP range handling
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.asset == 'zfr-linux-x86_64'
         env:
           NO_PROXY: 127.0.0.1
         run: cargo test --locked ai::engine::download::tests
       - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags || '' }}
         with:
           bin: zfr
           target: ${{ matrix.target }}
@@ -55,6 +60,15 @@ jobs:
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}.*
+          if-no-files-found: error
+      - name: Build generic Windows CPU detector
+        if: matrix.asset == 'zfr-windows-x86_64'
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc --bin zfr-cpu-check
+      - uses: actions/upload-artifact@v4
+        if: matrix.asset == 'zfr-windows-x86_64'
+        with:
+          name: zfr-cpu-check-windows-x86_64
+          path: target/x86_64-pc-windows-msvc/release/zfr-cpu-check.exe
           if-no-files-found: error
 
   verify-linux-arm64:
@@ -85,23 +99,29 @@ jobs:
         run: |
           for platform in linux macos windows; do
             for arch in x86_64 arm64; do
-              base="zfr-$platform-$arch"
-              sha256sum --check "$base.sha256"
-              if [[ $platform == windows ]]; then
-                binary="$base.exe"
-                unzip -p "$base.zip" zfr.exe > "$binary"
-              else
-                binary="$base"
-                tar -xzOf "$base.tar.gz" zfr > "$binary"
-                chmod +x "$binary"
-              fi
-              test -s "$binary"
-              if [[ $platform == linux ]]; then
-                readelf --file-header "$binary" > /dev/null
-              fi
-              sha256sum "$binary" >> "$base.sha256"
+              variants=("")
+              if [[ $arch == x86_64 ]]; then variants+=("-avx2"); fi
+              for variant in "${variants[@]}"; do
+                base="zfr-$platform-$arch$variant"
+                sha256sum --check "$base.sha256"
+                if [[ $platform == windows ]]; then
+                  binary="$base.exe"
+                  unzip -p "$base.zip" zfr.exe > "$binary"
+                else
+                  binary="$base"
+                  tar -xzOf "$base.tar.gz" zfr > "$binary"
+                  chmod +x "$binary"
+                fi
+                test -s "$binary"
+                if [[ $platform == linux ]]; then
+                  readelf --file-header "$binary" > /dev/null
+                fi
+                sha256sum "$binary" >> "$base.sha256"
+              done
             done
           done
+          test -s zfr-cpu-check.exe
+          sha256sum zfr-cpu-check.exe > zfr-cpu-check-windows-x86_64.sha256
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

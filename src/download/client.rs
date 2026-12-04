@@ -23,25 +23,34 @@ fn install(directory: &Path) -> Result<()> {
         arch => bail!("unsupported architecture: {arch}"),
     };
     let suffix = env::consts::EXE_SUFFIX;
-    let url = format!(
-        "https://github.com/ixasync/zfr/releases/latest/download/zfr-{platform}-{arch}{suffix}"
-    );
+    let variant = binary_variant();
     let stage = tempfile::tempdir_in(directory)?;
     let binary = stage.path().join("zfr.tmp");
-    let status = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https",
-            "--output",
-        ])
-        .arg(&binary)
-        .arg(url)
-        .status()
-        .context("cannot start curl")?;
+    let download = |variant| -> Result<_> {
+        let url = format!(
+            "https://github.com/ixasync/zfr/releases/latest/download/zfr-{platform}-{arch}{variant}{suffix}"
+        );
+        Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
+            .args([
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--retry",
+                "3",
+                "--proto",
+                "=https",
+                "--output",
+            ])
+            .arg(&binary)
+            .arg(url)
+            .status()
+            .context("cannot start curl")
+    };
+    let mut status = download(variant)?;
+    if !status.success() && !variant.is_empty() {
+        status = download("")?;
+    }
     ensure!(status.success(), "release download failed ({status})");
     ensure!(fs::metadata(&binary)?.len() > 0, "release binary is empty");
     #[cfg(unix)]
@@ -70,4 +79,18 @@ fn install(directory: &Path) -> Result<()> {
     #[cfg(not(windows))]
     fs::rename(binary, destination)?;
     Ok(())
+}
+
+#[cfg(target_arch = "x86_64")]
+fn binary_variant() -> &'static str {
+    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+        "-avx2"
+    } else {
+        ""
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn binary_variant() -> &'static str {
+    ""
 }
