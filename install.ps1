@@ -1,4 +1,4 @@
-# In a checkout, install a local debug build: .\install.ps1 --dev
+# In a checkout, install a local debug build with bundled AI: .\install.ps1 --dev
 $ErrorActionPreference = 'Stop'
 $binary = $null
 $dev = $false
@@ -31,11 +31,26 @@ try {
     }
     if ($dev) {
         $buildRoot = Join-Path $workDir 'build'
+        Push-Location -LiteralPath $PSScriptRoot
         try {
-            & cargo install --debug --locked --no-track --path $PSScriptRoot --root $buildRoot --bin zfr
+            $rustcInfo = & rustc -vV
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $target = $rustcInfo -match '^host: ' -replace '^host: ', '' | Select-Object -First 1
+            if (!$target) { throw 'Could not determine the Rust host target.' }
+            $prepareAi = Join-Path $PSScriptRoot 'scripts\prepare_ai.py'
+            if (Get-Command py -CommandType Application -ErrorAction SilentlyContinue) {
+                & py -3 $prepareAi $target
+            } elseif (Get-Command python -CommandType Application -ErrorAction SilentlyContinue) {
+                & python $prepareAi $target
+            } else {
+                throw 'Python 3 is required for --dev.'
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & cargo install --debug --locked --no-track --path . --root $buildRoot --bin zfr --target $target --features bundled-ai
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             [IO.File]::Move((Join-Path $buildRoot 'bin\zfr.exe'), $stage)
         } finally {
+            Pop-Location
             if (Test-Path -LiteralPath $buildRoot) { Remove-Item -LiteralPath $buildRoot -Recurse -Force }
         }
     } elseif ($binary) {

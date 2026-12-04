@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# In a checkout, install a local debug build: ./install.sh --dev
+# In a checkout, install a local debug build with bundled AI: ./install.sh --dev
 dev=false
 binary=''
 case ${1-} in
@@ -45,7 +45,16 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$fresh/self" "$fresh/workspace" "$fresh/cache" "$fresh/ai"
 if [ "$dev" = true ]; then
-    cargo install --debug --locked --no-track --path "$project_dir" --root "$stage" --bin zfr
+    (
+        cd "$project_dir"
+        command -v python3 >/dev/null || { echo 'Python 3 is required for --dev.' >&2; exit 1; }
+        rustc_info=$(rustc -vV)
+        target=$(printf '%s\n' "$rustc_info" | sed -n 's/^host: //p')
+        [ -n "$target" ] || { echo 'Could not determine the Rust host target.' >&2; exit 1; }
+        python3 scripts/prepare_ai.py "$target"
+        cargo install --debug --locked --no-track --path . --root "$stage" --bin zfr \
+            --target "$target" --features bundled-ai
+    )
     mv "$stage/bin/zfr" "$stage/zfr.tmp"
 elif [ -n "$binary" ]; then
     cp -- "$binary" "$stage/zfr.tmp"
