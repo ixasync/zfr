@@ -1,11 +1,36 @@
 use std::io::{self, IsTerminal, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 static MODEL_TOKENS: AtomicU64 = AtomicU64::new(0);
 static MODEL_NANOS: AtomicU64 = AtomicU64::new(0);
+static MODEL_PHASE: AtomicU8 = AtomicU8::new(0);
+static PREFILL_DONE: AtomicU64 = AtomicU64::new(0);
+static PREFILL_TOTAL: AtomicU64 = AtomicU64::new(0);
+static PREFILL_NANOS: AtomicU64 = AtomicU64::new(0);
+
+pub fn model_loading() {
+    MODEL_PHASE.store(1, Ordering::Relaxed);
+}
+
+pub fn begin_prefill(tokens: usize) {
+    PREFILL_DONE.store(0, Ordering::Relaxed);
+    PREFILL_TOTAL.store(tokens as u64, Ordering::Relaxed);
+    PREFILL_NANOS.store(0, Ordering::Relaxed);
+    MODEL_PHASE.store(2, Ordering::Relaxed);
+}
+
+pub fn record_prefill_chunk(tokens: usize, elapsed: Duration) {
+    let nanos = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
+    PREFILL_NANOS.fetch_add(nanos, Ordering::Relaxed);
+    PREFILL_DONE.fetch_add(tokens as u64, Ordering::Relaxed);
+}
+
+pub fn begin_generation() {
+    MODEL_PHASE.store(3, Ordering::Relaxed);
+}
 
 pub fn record_model_tokens(tokens: u64, elapsed: Duration) {
     let nanos = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
@@ -13,17 +38,35 @@ pub fn record_model_tokens(tokens: u64, elapsed: Duration) {
     MODEL_TOKENS.fetch_add(tokens, Ordering::Relaxed);
 }
 
-fn token_speed(activity: Activity) -> String {
+fn model_status(activity: Activity) -> String {
     if !matches!(activity, Activity::Thinking) {
         return String::new();
     }
-    let nanos = MODEL_NANOS.load(Ordering::Relaxed);
-    let tokens = MODEL_TOKENS.load(Ordering::Relaxed);
-    if nanos == 0 {
-        return "; tokens/s: pending".to_owned();
+    match MODEL_PHASE.load(Ordering::Relaxed) {
+        1 => " (loading model)".to_owned(),
+        2 => {
+            let done = PREFILL_DONE.load(Ordering::Relaxed);
+            let total = PREFILL_TOTAL.load(Ordering::Relaxed);
+            let nanos = PREFILL_NANOS.load(Ordering::Relaxed);
+            if nanos == 0 {
+                format!(" (prefill {done}/{total} tokens)")
+            } else {
+                let rate = done as f64 * 1_000_000_000.0 / nanos as f64;
+                format!(" (prefill {done}/{total} tokens, {rate:.1} input tokens/s)")
+            }
+        }
+        3 => {
+            let nanos = MODEL_NANOS.load(Ordering::Relaxed);
+            let tokens = MODEL_TOKENS.load(Ordering::Relaxed);
+            if nanos == 0 {
+                " (generating; output rate pending)".to_owned()
+            } else {
+                let rate = tokens as f64 * 1_000_000_000.0 / nanos as f64;
+                format!(" (generating at {rate:.1} output tokens/s)")
+            }
+        }
+        _ => " (preparing)".to_owned(),
     }
-    let rate = tokens as f64 * 1_000_000_000.0 / nanos as f64;
-    format!("; {rate:.1} tokens/s")
 }
 
 #[derive(Clone, Copy)]
@@ -52,12 +95,13 @@ pub fn report<T, E>(
     if matches!(activity, Activity::Thinking) {
         MODEL_TOKENS.store(0, Ordering::Relaxed);
         MODEL_NANOS.store(0, Ordering::Relaxed);
+        MODEL_PHASE.store(0, Ordering::Relaxed);
     }
     let _ = writeln!(
         io::stderr(),
-        "{stage}: {}...{}",
+        "{stage}: {}{}...",
         activity.label(),
-        token_speed(activity)
+        model_status(activity)
     );
     thread::scope(|scope| {
         let (finished, waiting) = mpsc::channel::<()>();
@@ -67,10 +111,10 @@ pub fn report<T, E>(
             {
                 let _ = writeln!(
                     io::stderr(),
-                    "{stage}: {}... {}s elapsed{}",
+                    "{stage}: {}{}... {}s elapsed",
                     activity.label(),
-                    started.elapsed().as_secs(),
-                    token_speed(activity)
+                    model_status(activity),
+                    started.elapsed().as_secs()
                 );
             }
         });
@@ -83,7 +127,7 @@ pub fn report<T, E>(
             io::stderr(),
             "{stage} completed in {:.1}s{}.",
             started.elapsed().as_secs_f32(),
-            token_speed(activity)
+            model_status(activity)
         );
     })
 }

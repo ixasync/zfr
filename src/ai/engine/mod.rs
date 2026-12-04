@@ -29,6 +29,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn load(ai: &Path) -> Result<Self> {
+        crate::progress::model_loading();
         configure_threads(ai)?;
         let (tokenizer, mut weights) = assets::acquire(ai)?;
         let tokenizer = Tokenizer::from_bytes(tokenizer).map_err(anyhow::Error::msg)?;
@@ -143,6 +144,7 @@ impl Engine {
                 best = (score, Some(index));
             }
         }
+        crate::progress::begin_generation();
         crate::progress::record_model_tokens(1, started.elapsed());
         Ok(best.1)
     }
@@ -161,6 +163,7 @@ impl Engine {
     fn generate(&mut self, prompt: &[u32]) -> Result<String> {
         let mut generated = Vec::new();
         let mut logits = self.forward(prompt, 0)?;
+        crate::progress::begin_generation();
         for step in 0..768 {
             let (token, _) = logits
                 .iter()
@@ -219,12 +222,17 @@ impl Engine {
         const PREFILL_CHUNK: usize = 512;
         if offset == 0 {
             self.model.clear_kv_cache();
+            crate::progress::begin_prefill(tokens.len());
         }
         let mut last = None;
         let mut position = offset;
         for chunk in tokens.chunks(PREFILL_CHUNK) {
             let input = Tensor::new(chunk, &Device::Cpu)?.unsqueeze(0)?;
+            let started = Instant::now();
             last = Some(self.model.forward(&input, position)?);
+            if offset == 0 {
+                crate::progress::record_prefill_chunk(chunk.len(), started.elapsed());
+            }
             position += chunk.len();
         }
         Ok(last
