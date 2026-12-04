@@ -25,10 +25,16 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         rules::show(&builder::read_card(config, tool, entry)?);
         return Ok(());
     }
+    let units = query_units(&normalized);
+    ensure!(!units.is_empty(), "enter a search query");
     let visible: HashSet<_> = tools
         .iter()
         .filter_map(|t| t.entrypoint.as_deref())
         .collect();
+    ensure!(
+        !visible.is_empty(),
+        "no tools are available on this platform"
+    );
     let previous = Index::read(&ai);
     let mut engine = None;
     let index = match previous {
@@ -72,24 +78,31 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         }
         Err(e) => return Err(e),
     };
-    let units = query_units(&normalized);
     let mut results = Vec::new();
     for record in &records {
         if !visible.contains(std::path::Path::new(&record.entrypoint)) {
             continue;
         }
         let similarity = vector.as_ref().map(|v| cosine(v, &record.embedding));
-        if let Some(score) = hybrid_score(&normalized, &units, &search_text(record), similarity) {
+        if let Some(score) = hybrid_score(
+            &normalized,
+            &units,
+            &search_text(record),
+            &record.category.to_lowercase(),
+            similarity,
+        ) {
             results.push((score, record));
         }
     }
     results.sort_by(|(a, x), (b, y)| b.total_cmp(a).then_with(|| x.id.cmp(&y.id)));
-    ensure!(!results.is_empty(), "no tool matches: {query}");
-    for (i, (score, tool)) in results.iter().take(5).enumerate() {
+    ensure!(
+        !results.is_empty(),
+        "no matching tool available on this platform: {query}"
+    );
+    for (i, (_, tool)) in results.iter().take(5).enumerate() {
         println!(
-            "{}. {:5.1}%  {}  {}\n            {}",
+            "{}. {}  {}\n   {}",
             i + 1,
-            score.clamp(0., 1.) * 100.,
             tool.id,
             tool.description,
             tool.usage
@@ -142,15 +155,19 @@ fn search_text(tool: &Record) -> String {
 }
 
 fn phrase_score(query: &str, text: &str) -> f32 {
-    if text.contains(query) {
+    if contains_term(text, query) {
         return 1.;
     }
     let mut score = 0.0_f32;
-    if SYNONYMS.iter().any(|group| {
-        group.iter().any(|term| query.contains(term))
-            && group.iter().any(|term| text.contains(term))
-    }) {
-        score = 0.9;
+    for group in SYNONYMS {
+        if group.iter().any(|term| contains_term(text, term)) {
+            if group.contains(&query) {
+                return 0.9;
+            }
+            if group.iter().any(|term| contains_term(query, term)) {
+                score = 0.45;
+            }
+        }
     }
     let compact: String = query.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.len() >= 2 && compact.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -175,6 +192,18 @@ fn phrase_score(query: &str, text: &str) -> f32 {
     score
 }
 
+fn contains_term(text: &str, term: &str) -> bool {
+    if !term.is_ascii() {
+        return text.contains(term);
+    }
+    text.match_indices(term).any(|(start, _)| {
+        let before = text.as_bytes()[..start].last();
+        let after = text.as_bytes().get(start + term.len());
+        !before.is_some_and(u8::is_ascii_alphanumeric)
+            && !after.is_some_and(u8::is_ascii_alphanumeric)
+    })
+}
+
 fn query_units(query: &str) -> Vec<String> {
     let mut units = Vec::new();
     for word in query.split(|ch: char| !ch.is_alphanumeric()) {
@@ -190,37 +219,43 @@ fn query_units(query: &str) -> Vec<String> {
     units
 }
 
-fn hybrid_score(query: &str, units: &[String], text: &str, similarity: Option<f32>) -> Option<f32> {
-    let hits = units
-        .iter()
-        .filter(|unit| text.contains(unit.as_str()))
+fn hybrid_score(
+    query: &str,
+    units: &[String],
+    text: &str,
+    category: &str,
+    similarity: Option<f32>,
+) -> Option<f32> {
+    // A shared category alone does not describe what the tool should do.
+    let specific_terms = units.iter().filter(|unit| unit.as_str() != category);
+    let count = specific_terms.clone().count();
+    let hits = specific_terms
+        .filter(|unit| contains_term(text, unit))
         .count();
-    let coverage = hits as f32 / units.len().max(1) as f32;
-    let keyword = phrase_score(query, text).max(0.75 * coverage);
-    let base = match similarity {
-        Some(cosine) => 0.65 * cosine + 0.35 * keyword,
-        None if keyword > 0. => keyword,
-        None => return None,
-    };
-    let ascii_terms = units.iter().filter(|unit| unit.is_ascii());
-    let count = ascii_terms.clone().count();
-    if count > 0 && count < units.len() {
-        let hits = ascii_terms
-            .filter(|term| {
-                text.split(|ch: char| !ch.is_ascii_alphanumeric())
-                    .any(|word| word == term.as_str())
-            })
-            .count();
-        let literal = hits as f32 / count as f32;
-        let relevance = if similarity.is_some() {
-            (base + 0.65) / 1.65
-        } else {
-            base
-        };
-        // With one ASCII query term, even the weakest whole-word hit outranks a miss.
-        return Some(0.55 * literal + 0.45 * relevance);
+    let coverage = hits as f32 / count.max(1) as f32;
+    let phrase = phrase_score(query, text);
+    let keyword = phrase.max(0.75 * coverage);
+
+    // BGE cosine values are ranking signals. Apply an absolute floor even for a single candidate.
+    const SEMANTIC_FLOOR: f32 = 0.80;
+    const SUPPORTED_SEMANTIC_FLOOR: f32 = 0.72;
+    let lexical_match = phrase >= 0.8 || coverage >= 0.6;
+    let semantic_match = similarity.is_some_and(|cosine| {
+        cosine >= SEMANTIC_FLOOR || (cosine >= SUPPORTED_SEMANTIC_FLOOR && coverage >= 0.4)
+    });
+    if !lexical_match && !semantic_match {
+        return None;
     }
-    Some(base)
+
+    let category_match = if units.iter().any(|unit| unit == category) {
+        0.05
+    } else {
+        0.
+    };
+    Some(match similarity {
+        Some(cosine) => 0.7 * cosine + 0.25 * keyword + category_match,
+        None => 0.95 * keyword + category_match,
+    })
 }
 
 #[cfg(test)]
@@ -228,26 +263,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mixed_query_prioritizes_a_whole_ascii_term() {
+    fn mixed_query_favors_relevant_content_over_a_shared_category() {
         let query = "git设置作者";
         let units = query_units(query);
         assert_eq!(units, ["git", "设置", "置作", "作者"]);
-        for (low, high) in [(Some(-1.), Some(1.)), (None, None)] {
-            let matched = hybrid_score(query, &units, "git-author", low);
-            let incidental = hybrid_score(query, &units, "test/showme digital 设置作者", high);
-            assert!(matches!((matched, incidental), (Some(a), Some(b)) if a > b));
+        for similarity in [Some(0.76), None] {
+            assert!(
+                hybrid_score(query, &units, "git/author 设置作者", "git", similarity).is_some()
+            );
+            assert_eq!(
+                hybrid_score(query, &units, "git/encoding 设置编码", "git", similarity),
+                None
+            );
         }
-        assert_eq!(hybrid_score(query, &units, "test/showme", None), None);
+        assert!(!contains_term("digital", "git"));
+        assert!(contains_term("git设置作者", "git"));
     }
 
     #[test]
-    fn semantic_similarity_ranks_tools_with_the_same_keyword_hits() {
-        let query = "git设置作者";
+    fn model_can_match_a_paraphrase_and_reject_unrelated_candidates() {
+        let query = "磁盘可用容量还剩多少";
         let units = query_units(query);
-        for (closer, farther) in [(0.8, 0.3), (-0.3, -0.8)] {
-            let author = hybrid_score(query, &units, "git/author", Some(closer));
-            let encoding = hybrid_score(query, &units, "git/encoding", Some(farther));
-            assert!(matches!((author, encoding), (Some(a), Some(b)) if a > b));
-        }
+        assert!(hybrid_score(query, &units, "df 检查存储剩余空间", "system", Some(0.84)).is_some());
+        assert_eq!(
+            hybrid_score(query, &units, "test/showme", "test", Some(0.79)),
+            None
+        );
+        assert_eq!(
+            hybrid_score(query, &units, "test/showme", "test", None),
+            None
+        );
+    }
+
+    #[test]
+    fn partial_keyword_matches_need_semantic_support() {
+        let query = "git set my commit author";
+        let units = query_units(query);
+        let text = "git/author configure the author for each commit";
+        let score = |cosine| hybrid_score(query, &units, text, "git", cosine);
+        assert_eq!(score(None), None);
+        assert_eq!(score(Some(0.71)), None);
+        assert!(matches!((score(Some(0.79)), score(Some(0.73))), (Some(a), Some(b)) if a > b));
     }
 }

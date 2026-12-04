@@ -200,15 +200,13 @@ pub fn run() -> Result<(), String> {
         return runner::run(&config, tool, &args[2..]);
     }
     let name = &args[0];
-    if std::path::Path::new(name)
-        .file_name()
-        .is_some_and(|part| part == name.as_str())
+    if args.len() == 1
+        && std::path::Path::new(name)
+            .file_name()
+            .is_some_and(|part| part == name.as_str())
         && !name.starts_with('.')
         && config.workspace().join(name).is_dir()
     {
-        if let Some(action) = args.get(1) {
-            return Err(format!("unknown tool: {name} {action}"));
-        }
         let category: Vec<_> = tools.iter().filter(|tool| tool.category == *name).collect();
         if category.is_empty() {
             println!("No tools in {name}");
