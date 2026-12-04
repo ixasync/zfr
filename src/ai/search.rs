@@ -2,13 +2,12 @@ use std::collections::HashSet;
 use std::fs::TryLockError;
 
 use anyhow::{Result, ensure};
-use pinyin::ToPinyin;
 
 use super::{
-    builder,
+    builder, card,
     engine::{Engine, Offline, cosine},
     rules,
-    store::{Index, Record},
+    store::{Embeddings, Index, Pinyin},
 };
 use crate::{config::Config, types::Tool};
 
@@ -27,7 +26,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         rules::show(&builder::read_card(config, tool, entry)?);
         return Ok(());
     }
-    let units = query_units(&normalized);
+    let units = card::terms(&normalized);
     ensure!(!units.is_empty(), "enter a search query");
     let visible: HashSet<_> = tools
         .iter()
@@ -37,16 +36,19 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         !visible.is_empty(),
         "no tools are available on this platform"
     );
+    let commit = builder::workspace_commit(&config.workspace())?;
     let previous = Index::read(&ai);
     let mut engine = None;
     let index = match previous {
-        Ok(Some(index)) if covers_entries(&index, &visible) => Ok(Some(index)),
+        Ok(Some(index)) if covers_workspace(&index, &commit, &visible) => Ok(Some(index)),
         other => {
             let lock = builder::index_lock(config)?;
             match lock.try_lock() {
-                Ok(()) => match Index::read(&ai)? {
-                    Some(index) if covers_entries(&index, &visible) => Ok(Some(index)),
-                    _ => builder::build(config, false, &mut engine).map(Some),
+                Ok(()) => match Index::read(&ai) {
+                    Ok(Some(index)) if covers_workspace(&index, &commit, &visible) => {
+                        Ok(Some(index))
+                    }
+                    _ => builder::build(config, &mut engine).map(Some),
                 },
                 Err(TryLockError::WouldBlock) => {
                     eprintln!("Indexing is in progress.");
@@ -56,27 +58,44 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
             }
         }
     };
-    let (records, vector) = match index {
-        Ok(Some(index)) if index.tools.is_empty() => (index.tools, None),
+    let compact_pinyin: String = normalized
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    let pinyin_query = (compact_pinyin.len() >= 2
+        && compact_pinyin.bytes().all(|b| b.is_ascii_alphabetic()))
+    .then_some(compact_pinyin.as_str());
+    let (records, vector, pinyin_vector) = match index {
+        Ok(Some(index)) if index.tools.is_empty() => (index.tools, None, None),
         Ok(Some(index)) => {
-            let inference = match engine {
-                Some(mut engine) => engine.query(query),
-                None => Engine::load(&ai).and_then(|mut e| e.query(query)),
-            };
-            let vector = match inference {
-                Ok(v) => Some(v),
+            let matching_pinyin = pinyin_query.filter(|query| {
+                index.tools.iter().any(|tool| {
+                    visible.contains(std::path::Path::new(&tool.entrypoint))
+                        && match_pinyin(query, &tool.pinyin) > 0.
+                })
+            });
+            let inference = (|| -> Result<_> {
+                let mut engine = engine.map_or_else(|| Engine::load(&ai), Ok)?;
+                let vector = engine.query(query)?;
+                let pinyin_vector = matching_pinyin
+                    .map(|query| engine.embed(query))
+                    .transpose()?;
+                Ok((Some(vector), pinyin_vector))
+            })();
+            let (vector, pinyin_vector) = match inference {
+                Ok(vectors) => vectors,
                 Err(e) if e.is::<Offline>() => {
                     offline_notice();
-                    None
+                    (None, None)
                 }
                 Err(e) => return Err(e),
             };
-            (index.tools, vector)
+            (index.tools, vector, pinyin_vector)
         }
-        Ok(None) => (builder::offline_cards(config, tools)?, None),
+        Ok(None) => (builder::offline_cards(config, tools)?, None, None),
         Err(e) if e.is::<Offline>() => {
             offline_notice();
-            (builder::offline_cards(config, tools)?, None)
+            (builder::offline_cards(config, tools)?, None, None)
         }
         Err(e) => return Err(e),
     };
@@ -85,12 +104,17 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         if !visible.contains(std::path::Path::new(&record.entrypoint)) {
             continue;
         }
-        let similarity = vector.as_ref().map(|v| cosine(v, &record.embedding));
+        let pinyin_score = pinyin_query.map_or(0., |query| match_pinyin(query, &record.pinyin));
+        let similarity = vector.as_ref().map(|query| {
+            let pinyin = pinyin_vector.as_deref().filter(|_| pinyin_score > 0.);
+            best_similarity(query, &record.embeddings, pinyin)
+        });
         if let Some(score) = hybrid_score(
             &normalized,
             &units,
-            &search_text(record),
+            &card::search_text(record),
             &record.category.to_lowercase(),
+            pinyin_score,
             similarity,
         ) {
             results.push((score, record));
@@ -113,7 +137,29 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     Ok(())
 }
 
-fn covers_entries(index: &Index, visible: &HashSet<&std::path::Path>) -> bool {
+fn best_similarity(query: &[f32], embeddings: &Embeddings, pinyin_query: Option<&[f32]>) -> f32 {
+    let pinyin = pinyin_query.zip(embeddings.pinyin.as_deref());
+    embeddings
+        .semantic()
+        .map(|embedding| cosine(query, embedding))
+        .chain(pinyin.map(|(query, embedding)| cosine(query, embedding)))
+        .fold(-1., f32::max)
+}
+
+fn match_pinyin(query: &str, pinyin: &Pinyin) -> f32 {
+    if pinyin.full.contains(query) {
+        0.95
+    } else if pinyin.initials.contains(query) {
+        0.8
+    } else {
+        0.
+    }
+}
+
+fn covers_workspace(index: &Index, commit: &str, visible: &HashSet<&std::path::Path>) -> bool {
+    if index.last_git_commit != commit {
+        return false;
+    }
     let indexed: HashSet<_> = index
         .tools
         .iter()
@@ -144,18 +190,6 @@ const SYNONYMS: &[&[&str]] = &[
     &["process", "进程", "进程列表"],
 ];
 
-fn search_text(tool: &Record) -> String {
-    format!(
-        "{} {} {} {} {}",
-        tool.id,
-        tool.description,
-        tool.tags.join(" "),
-        tool.extracted_commands.join(" "),
-        tool.body_excerpt
-    )
-    .to_lowercase()
-}
-
 fn phrase_score(query: &str, text: &str) -> f32 {
     if contains_term(text, query) {
         return 1.;
@@ -169,26 +203,6 @@ fn phrase_score(query: &str, text: &str) -> f32 {
             if group.iter().any(|term| contains_term(query, term)) {
                 score = 0.45;
             }
-        }
-    }
-    let compact: String = query.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.len() >= 2 && compact.bytes().all(|b| b.is_ascii_alphabetic()) {
-        let mut full = String::new();
-        let mut initials = String::new();
-        for ch in text.chars() {
-            if let Some(syllable) = ch.to_pinyin() {
-                full.push_str(syllable.plain());
-                initials.push(syllable.plain().as_bytes()[0] as char);
-            } else {
-                full.push(' ');
-                initials.push(' ');
-            }
-        }
-        if full.contains(&compact) {
-            return 0.95;
-        }
-        if initials.contains(&compact) {
-            score = score.max(0.8);
         }
     }
     score
@@ -206,26 +220,12 @@ fn contains_term(text: &str, term: &str) -> bool {
     })
 }
 
-fn query_units(query: &str) -> Vec<String> {
-    let mut units = Vec::new();
-    for word in query.split(|ch: char| !ch.is_alphanumeric()) {
-        let chars: Vec<_> = word.chars().collect();
-        for run in chars.chunk_by(|a, b| a.is_ascii() == b.is_ascii()) {
-            if run[0].is_ascii() || run.len() == 1 {
-                units.push(run.iter().collect());
-            } else {
-                units.extend(run.windows(2).map(|pair| pair.iter().collect::<String>()));
-            }
-        }
-    }
-    units
-}
-
 fn hybrid_score(
     query: &str,
     units: &[String],
     text: &str,
     category: &str,
+    pinyin_score: f32,
     similarity: Option<f32>,
 ) -> Option<f32> {
     if similarity.is_some_and(|cosine| cosine < MIN_COSINE_SIMILARITY) {
@@ -239,7 +239,7 @@ fn hybrid_score(
         .filter(|unit| contains_term(text, unit))
         .count();
     let coverage = hits as f32 / count.max(1) as f32;
-    let phrase = phrase_score(query, text);
+    let phrase = phrase_score(query, text).max(pinyin_score);
     let keyword = phrase.max(0.75 * coverage);
 
     let category_match = if units.iter().any(|unit| unit == category) {
@@ -261,11 +261,11 @@ mod tests {
     #[test]
     fn offline_search_favors_relevant_content_over_a_shared_category() {
         let query = "git设置作者";
-        let units = query_units(query);
+        let units = card::terms(query);
         assert_eq!(units, ["git", "设置", "置作", "作者"]);
-        assert!(hybrid_score(query, &units, "git/author 设置作者", "git", None).is_some());
+        assert!(hybrid_score(query, &units, "git/author 设置作者", "git", 0., None).is_some());
         assert_eq!(
-            hybrid_score(query, &units, "git/encoding 设置编码", "git", None),
+            hybrid_score(query, &units, "git/encoding 设置编码", "git", 0., None),
             None
         );
         assert!(!contains_term("digital", "git"));
@@ -275,14 +275,24 @@ mod tests {
     #[test]
     fn model_can_match_a_paraphrase_and_reject_unrelated_candidates() {
         let query = "磁盘可用容量还剩多少";
-        let units = query_units(query);
-        assert!(hybrid_score(query, &units, "df 检查存储剩余空间", "system", Some(0.68)).is_some());
+        let units = card::terms(query);
+        assert!(
+            hybrid_score(
+                query,
+                &units,
+                "df 检查存储剩余空间",
+                "system",
+                0.,
+                Some(0.68)
+            )
+            .is_some()
+        );
         assert_eq!(
-            hybrid_score(query, &units, "test/showme", "test", Some(0.679)),
+            hybrid_score(query, &units, "test/showme", "test", 0., Some(0.679)),
             None
         );
         assert_eq!(
-            hybrid_score(query, &units, "test/showme", "test", None),
+            hybrid_score(query, &units, "test/showme", "test", 0., None),
             None
         );
     }
@@ -290,11 +300,26 @@ mod tests {
     #[test]
     fn models_reject_below_threshold_even_with_an_exact_phrase() {
         let query = "设置作者";
-        let units = query_units(query);
+        let units = card::terms(query);
         let text = "git/author 设置作者";
-        let score = |cosine| hybrid_score(query, &units, text, "git", cosine);
+        let score = |cosine| hybrid_score(query, &units, text, "git", 0., cosine);
         assert_eq!(score(Some(0.679)), None);
         assert!(score(None).is_some());
         assert!(matches!((score(Some(0.79)), score(Some(0.68))), (Some(a), Some(b)) if a > b));
+    }
+
+    #[test]
+    fn uses_best_field_and_limits_pinyin_to_matching_queries() {
+        let mut embeddings = Embeddings {
+            summary: vec![0., 1.],
+            comments: Some(vec![1., 0.]),
+            pinyin: Some(vec![1., 0.]),
+            ..Embeddings::default()
+        };
+        let query = [1., 0.];
+        assert_eq!(best_similarity(&query, &embeddings, None), 1.);
+        embeddings.comments = None;
+        assert_eq!(best_similarity(&query, &embeddings, None), 0.);
+        assert_eq!(best_similarity(&query, &embeddings, Some(&query)), 1.);
     }
 }

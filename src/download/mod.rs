@@ -1,7 +1,6 @@
 pub mod client;
 
-use std::fs::{self, OpenOptions};
-use std::process::{Command, Stdio};
+use std::fs;
 
 use crate::config::Config;
 use crate::vcs::gitw::{GitWrap, create_git_wrap};
@@ -119,40 +118,8 @@ pub fn update(config: &Config) -> Result<(), String> {
         .map_err(|error| format!("external repository update failed for {url}: {error:#}"))?;
     }
     drop(lock);
-    let log_path = config.root.join("ai/index.log");
-    start_index_worker(&log_path)
-        .map_err(|error| format!("workspace synced; could not start index rebuild: {error}"))?;
-    println!(
-        "Index rebuild started in the background. Log: {}",
-        log_path.display()
-    );
-    Ok(())
-}
-
-fn start_index_worker(log_path: &std::path::Path) -> std::io::Result<()> {
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .args(["update", "index-worker"])
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    command.spawn()?;
-    Ok(())
+    crate::ai::builder::schedule(config)
+        .map_err(|error| format!("workspace synced; could not start index update: {error}"))
 }
 
 fn update_external(cache: &std::path::Path, url: &str) -> anyhow::Result<()> {

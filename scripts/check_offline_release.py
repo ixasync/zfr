@@ -49,8 +49,10 @@ def check(package, directory, proxy):
     assert data["model_name"] == "BAAI/bge-base-zh-v1.5"
     records = data["tools"]
     assert len(records) == 1
-    v = records[0]["embedding"]
-    assert len(v) == 768 and abs(math.sqrt(sum(x * x for x in v)) - 1) < 1e-5
+    embeddings = records[0]["embeddings"]
+    assert set(embeddings) == {"summary", "comments", "keywords", "pinyin"}
+    for v in embeddings.values():
+        assert len(v) == 768 and abs(math.sqrt(sum(x * x for x in v)) - 1) < 1e-5
     libs = [p for p in (ai / "runtime").rglob("*") if p.is_file()]
     assert len(libs) == 1 and not (ai / "models").exists()
     stamp = libs[0].stat().st_mtime_ns

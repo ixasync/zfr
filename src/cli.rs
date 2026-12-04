@@ -42,7 +42,7 @@ enum Commands {
     },
     /// Update the workspace and push its local commits
     Publish,
-    /// Sync repositories and rebuild the local search index in the background
+    /// Sync repositories and update the local search index in the background
     Update {
         #[command(subcommand)]
         target: Option<UpdateTarget>,
@@ -125,7 +125,7 @@ pub fn run() -> Result<(), String> {
                 }
             }
             let tool_name = format!("{}/{}", import.category, import.action);
-            let _lock = config.lock()?;
+            let lock = config.lock()?;
             let outcome = workspace::add(&config, import)?;
             let path = match &outcome {
                 workspace::AddOutcome::Added(path) | workspace::AddOutcome::Overwritten(path) => {
@@ -135,6 +135,7 @@ pub fn run() -> Result<(), String> {
             crate::vcs::gitw::commit_tool(&config.workspace(), path, &tool_name)
                 .map_err(|error| format!("script imported but local commit failed: {error:#}"))?;
             workspace::unhide(&config, &tool_name)?;
+            drop(lock);
             match outcome {
                 workspace::AddOutcome::Added(path) => println!("Added {}", path.display()),
                 workspace::AddOutcome::Overwritten(path) => {
@@ -143,6 +144,9 @@ pub fn run() -> Result<(), String> {
                         path.display()
                     );
                 }
+            }
+            if let Err(error) = ai::builder::schedule(&config) {
+                eprintln!("Tool imported; could not start index update: {error}");
             }
             return Ok(());
         }

@@ -1,6 +1,9 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 
-use super::store::Record;
+use pinyin::ToPinyin;
+
+use super::store::{Embeddings, Pinyin, Record};
 use crate::types::Tool;
 
 // Analyze a bounded prefix (see builder) without executing or importing the script.
@@ -12,6 +15,7 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
     };
     let mut description = String::new();
     let mut comments = Vec::new();
+    let mut body_comments = Vec::new();
     let mut tags = Vec::new();
     let mut usage = String::new();
     let mut commands = Vec::new();
@@ -44,15 +48,7 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
                     rest
                 });
             } else {
-                comment = line
-                    .strip_prefix('#')
-                    .or_else(|| line.strip_prefix("::"))
-                    .or_else(|| {
-                        let (head, body) = line.split_once(char::is_whitespace)?;
-                        head.trim_start_matches('@')
-                            .eq_ignore_ascii_case("rem")
-                            .then_some(body)
-                    });
+                comment = line_comment(line);
             }
             if let Some(comment) = comment {
                 let comment = comment.trim();
@@ -85,11 +81,19 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
             }
             header = false;
         }
+        if body_comments.len() < 4
+            && let Some(comment) = line_comment(line)
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+        {
+            body_comments.push(clean(comment, 160));
+        }
         if commands.len() < 24 {
             extract_commands(line, &mut commands);
         }
     }
-    if description.is_empty() {
+    let has_explicit_description = !description.is_empty();
+    if !has_explicit_description {
         description = clean(&comments.join(" "), 320);
     }
     let body_excerpt = if description.chars().any(is_han) {
@@ -97,6 +101,11 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
     } else {
         body_excerpt(&text)
     };
+    comments.extend(body_comments);
+    if has_explicit_description {
+        comments.insert(0, description.clone());
+    }
+    let comments = clean(&comments.join(" "), 320);
     if description.is_empty() {
         description = if commands.is_empty() {
             tool.id()
@@ -132,7 +141,7 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
     } else {
         format!("{canonical} {}", tail.join(" "))
     };
-    Record {
+    let mut record = Record {
         id: tool.id(),
         name: tool.action.clone(),
         category: tool.category.clone(),
@@ -143,8 +152,78 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
         entrypoint,
         file_hash: hash,
         extracted_commands: commands,
-        embedding: Vec::new(),
+        comments,
+        keywords: Vec::new(),
+        pinyin: Pinyin::default(),
+        embeddings: Embeddings::default(),
+    };
+    let text = search_text(&record);
+    let mut seen = HashSet::new();
+    record.keywords = terms(&text)
+        .into_iter()
+        .filter(|term| seen.insert(term.clone()))
+        .take(128)
+        .collect();
+    record.pinyin = pinyin(&text);
+    record
+}
+
+fn line_comment(line: &str) -> Option<&str> {
+    line.strip_prefix('#')
+        .or_else(|| line.strip_prefix("::"))
+        .or_else(|| {
+            let (head, body) = line.split_once(char::is_whitespace)?;
+            head.trim_start_matches('@')
+                .eq_ignore_ascii_case("rem")
+                .then_some(body)
+        })
+}
+
+pub fn search_text(tool: &Record) -> String {
+    format!(
+        "{} {} {} {} {} {}",
+        tool.id,
+        tool.description,
+        tool.tags.join(" "),
+        tool.extracted_commands.join(" "),
+        tool.body_excerpt,
+        tool.comments,
+    )
+    .to_lowercase()
+}
+
+pub fn terms(text: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for word in text.split(|ch: char| !ch.is_alphanumeric()) {
+        let chars: Vec<_> = word.chars().collect();
+        for run in chars.chunk_by(|a, b| a.is_ascii() == b.is_ascii()) {
+            if run[0].is_ascii() || run.len() == 1 {
+                terms.push(run.iter().collect());
+            } else {
+                terms.extend(run.windows(2).map(|pair| pair.iter().collect::<String>()));
+            }
+        }
     }
+    terms
+}
+
+fn pinyin(text: &str) -> Pinyin {
+    let mut result = Pinyin::default();
+    for ch in text.chars() {
+        if let Some(syllable) = ch.to_pinyin() {
+            let syllable = syllable.plain();
+            result.full.push_str(syllable);
+            result.initials.extend(syllable.chars().take(1));
+        } else if !result.full.is_empty() && !result.full.ends_with(' ') {
+            result.full.push(' ');
+            result.initials.push(' ');
+        }
+    }
+    if result.full.ends_with(' ') {
+        result.full.pop();
+        result.initials.pop();
+    }
+    result
 }
 
 fn is_han(ch: char) -> bool {
@@ -244,12 +323,40 @@ pub fn summary(tool: &Record) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::body_excerpt;
+    use super::*;
 
     #[test]
     fn extracts_chinese_body_text_with_embedded_command_names() {
         let script = "task_name = \"设置 Git 作者\"\n";
         assert_eq!(body_excerpt(script), "设置 Git 作者");
         assert!(body_excerpt("#!/bin/sh\nexit 0").is_empty());
+    }
+
+    #[test]
+    fn indexes_header_and_body_comments_with_terms_and_pinyin() {
+        let tool = Tool {
+            category: "git".into(),
+            action: "author".into(),
+            entrypoint: None,
+        };
+        let script = "# @desc 设置作者\nimport subprocess\n# 修改邮箱\n";
+        let record = extract(
+            &tool,
+            "git/author/run.py".into(),
+            String::new(),
+            script.as_bytes(),
+        );
+        assert_eq!(record.comments, "设置作者 修改邮箱");
+        assert!(record.keywords.iter().any(|term| term == "邮箱"));
+        assert_eq!(
+            record
+                .keywords
+                .iter()
+                .filter(|term| *term == "设置")
+                .count(),
+            1
+        );
+        assert!(record.pinyin.full.contains("shezhi"));
+        assert!(record.pinyin.initials.contains("xgyx"));
     }
 }
