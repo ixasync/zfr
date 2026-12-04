@@ -264,28 +264,49 @@ fn show_platforms(config: &Config) -> Result<(), String> {
         return Ok(());
     }
     let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    for row in tools {
-        let platforms = match (row.windows, row.unix) {
-            (true, true) => "Windows, macOS, Linux",
-            (true, false) => "Windows",
-            (false, true) => "macOS, Linux",
-            (false, false) => "None",
-        };
-        let (status, ansi) = if row.tool.entrypoint.is_some() {
-            ("Available", "\x1b[32m")
-        } else {
-            ("Unavailable", "\x1b[33m")
-        };
+    let rows: Vec<_> = tools
+        .into_iter()
+        .map(|row| {
+            let platforms = match (row.windows, row.unix) {
+                (true, true) => "Windows, macOS, Linux",
+                (true, false) => "Windows",
+                (false, true) => "macOS, Linux",
+                (false, false) => "None",
+            };
+            let (status, ansi) = if row.tool.entrypoint.is_some() {
+                ("Available", "\x1b[32m")
+            } else {
+                ("Unavailable", "\x1b[33m")
+            };
+            let description = workspace::description(config, &row.tool);
+            (row.tool.command(), status, ansi, platforms, description)
+        })
+        .collect();
+    let command_width = rows
+        .iter()
+        .map(|row| row.0.len())
+        .max()
+        .unwrap_or(0)
+        .max("COMMAND".len());
+    let status_width = "Unavailable".len();
+    let platform_width = rows
+        .iter()
+        .map(|row| row.3.len())
+        .max()
+        .unwrap_or(0)
+        .max("PLATFORMS".len());
+    println!(
+        "{:<command_width$}  {:<status_width$}  {:<platform_width$}  DESCRIPTION",
+        "COMMAND", "STATUS", "PLATFORMS"
+    );
+    for (command, status, ansi, platforms, description) in rows {
+        let status = format!("{status:<status_width$}");
         let status = if color {
             format!("{ansi}{status}\x1b[0m")
         } else {
-            status.to_owned()
+            status
         };
-        let description = workspace::description(config, &row.tool);
-        print!(
-            "{}-{}  [{status} | {platforms}]",
-            row.tool.category, row.tool.action
-        );
+        print!("{command:<command_width$}  {status}  {platforms:<platform_width$}");
         if !description.is_empty() {
             print!("  {description}");
         }
