@@ -24,58 +24,15 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         rules::show(&builder::read_card(config, tool, entry)?);
         return Ok(());
     }
-    let scope = tools
+    let visible: HashSet<_> = tools
         .iter()
-        .map(|tool| tool.category.as_str())
-        .filter(|category| rules::category_term(&normalized, category).is_some())
-        .max_by_key(|category| category.len());
-    let eligible = tools
-        .iter()
-        .filter(|tool| scope.is_none_or(|category| tool.category == category));
-    let visible: HashSet<_> = eligible
-        .clone()
         .filter_map(|t| t.entrypoint.as_deref())
         .collect();
-    if let Some(category) = scope {
-        ensure!(
-            !visible.is_empty(),
-            "no tools in {category} have an entry point for this platform"
-        );
-    }
     let current_index = || -> Result<Option<Index>> {
         Ok(Index::read(&ai)?.filter(|index| covers_entries(index, &visible)))
     };
-    let previous = current_index()?;
-    if let Some(index) = &previous {
-        if let Some(hit) = rules::unique(index.tools.iter().filter(|r| {
-            visible.contains(std::path::Path::new(&r.entrypoint)) && rules::keyword(r, &normalized)
-        })) {
-            rules::show(hit);
-            return Ok(());
-        }
-    } else {
-        // A category-prefixed query only needs headers from that category.
-        let mut found = None;
-        for tool in eligible.clone().filter(|_| scope.is_some()) {
-            let Some(entry) = &tool.entrypoint else {
-                continue;
-            };
-            let card = builder::read_card(config, tool, entry)?;
-            if rules::keyword(&card, &normalized) {
-                if found.is_some() {
-                    found = None;
-                    break;
-                }
-                found = Some(card);
-            }
-        }
-        if let Some(hit) = found {
-            rules::show(&hit);
-            return Ok(());
-        }
-    }
     let mut engine = None;
-    let index = match previous {
+    let index = match current_index()? {
         Some(index) => Ok(index),
         None => {
             let _lock = config.lock().map_err(anyhow::Error::msg)?;
@@ -248,8 +205,13 @@ fn hybrid_score(query: &str, units: &[String], text: &str, similarity: Option<f3
             })
             .count();
         let literal = hits as f32 / count as f32;
+        let relevance = if similarity.is_some() {
+            (base + 0.65) / 1.65
+        } else {
+            base
+        };
         // With one ASCII query term, even the weakest whole-word hit outranks a miss.
-        return Some(0.55 * literal + 0.45 * base.max(0.));
+        return Some(0.55 * literal + 0.45 * relevance);
     }
     Some(base)
 }
@@ -269,5 +231,16 @@ mod tests {
             assert!(matches!((matched, incidental), (Some(a), Some(b)) if a > b));
         }
         assert_eq!(hybrid_score(query, &units, "test/showme", None), None);
+    }
+
+    #[test]
+    fn semantic_similarity_ranks_tools_with_the_same_keyword_hits() {
+        let query = "git设置作者";
+        let units = query_units(query);
+        for (closer, farther) in [(0.8, 0.3), (-0.3, -0.8)] {
+            let author = hybrid_score(query, &units, "git/author", Some(closer));
+            let encoding = hybrid_score(query, &units, "git/encoding", Some(farther));
+            assert!(matches!((author, encoding), (Some(a), Some(b)) if a > b));
+        }
     }
 }
