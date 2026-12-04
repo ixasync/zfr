@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const MODEL: &str = "Qwen/Qwen2.5-Coder-1.5B-Instruct";
-const INDEX_VERSION: &str = "2.1";
+const INDEX_VERSION: &str = "2.2";
 
 #[derive(Serialize, Deserialize)]
 pub struct Index {
@@ -128,6 +128,11 @@ impl BilingualAssets {
         }
         ensure!(
             self.zh.summary.chars().any(super::card::is_han)
+                && self
+                    .zh
+                    .keywords
+                    .iter()
+                    .any(|word| word.chars().any(super::card::is_han))
                 && !self.en.summary.chars().any(super::card::is_han)
                 && self.en.summary.chars().any(|ch| ch.is_ascii_alphabetic()),
             "Qwen must supply both Chinese and English summaries"
