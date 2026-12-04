@@ -1,18 +1,13 @@
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use pinyin::ToPinyin;
 
-use super::store::{Embeddings, Pinyin, Record};
+use super::store::{BilingualAssets, Pinyin, Record};
 use crate::types::Tool;
 
 // Analyze a bounded prefix (see builder) without executing or importing the script.
 pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> Record {
-    let text = if prefix.contains(&0) {
-        "".into()
-    } else {
-        String::from_utf8_lossy(prefix)
-    };
+    let text = source_text(prefix);
     let mut description = String::new();
     let mut comments = Vec::new();
     let mut body_comments = Vec::new();
@@ -155,7 +150,7 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
         comments,
         keywords: Vec::new(),
         pinyin: Pinyin::default(),
-        embeddings: Embeddings::default(),
+        assets: None,
     };
     let text = search_text(&record);
     let mut seen = HashSet::new();
@@ -166,6 +161,43 @@ pub fn extract(tool: &Tool, entrypoint: String, hash: String, prefix: &[u8]) -> 
         .collect();
     record.pinyin = pinyin(&text);
     record
+}
+
+pub(super) fn source_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Some((bom, body)) = bytes.split_at_checked(2)
+        && (bom == [0xff, 0xfe] || bom == [0xfe, 0xff])
+    {
+        let units: Vec<_> = body
+            .chunks_exact(2)
+            .map(|pair| {
+                let word = [pair[0], pair[1]];
+                if bom[0] == 0xff {
+                    u16::from_le_bytes(word)
+                } else {
+                    u16::from_be_bytes(word)
+                }
+            })
+            .collect();
+        return String::from_utf16_lossy(&units).into();
+    }
+    if bytes.contains(&0) {
+        return "".into();
+    }
+    String::from_utf8_lossy(bytes)
+}
+
+pub(super) fn set_assets(record: &mut Record, assets: BilingualAssets) {
+    let generated = pinyin(&format!(
+        "{} {}",
+        assets.zh.summary,
+        assets.zh.keywords.join(" ")
+    ));
+    record.pinyin.full.push(' ');
+    record.pinyin.full.push_str(&generated.full);
+    record.pinyin.initials.push(' ');
+    record.pinyin.initials.push_str(&generated.initials);
+    // Keep the original spellings as well as the generated bilingual search terms.
+    record.assets = Some(assets);
 }
 
 fn line_comment(line: &str) -> Option<&str> {
@@ -226,7 +258,7 @@ fn pinyin(text: &str) -> Pinyin {
     result
 }
 
-fn is_han(ch: char) -> bool {
+pub(super) fn is_han(ch: char) -> bool {
     matches!(ch, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{20000}'..='\u{2fa1f}' | '\u{30000}'..='\u{323af}')
 }
 
@@ -328,21 +360,6 @@ fn extract_commands(line: &str, commands: &mut Vec<String>) {
         }
         push_term(commands, word, 24);
     }
-}
-
-pub fn summary(tool: &Record) -> String {
-    let description = match tool.body_excerpt.as_str() {
-        "" => Cow::Borrowed(tool.description.as_str()),
-        body => Cow::Owned(format!("{body}\n{}", tool.description)),
-    };
-    format!(
-        "分类: {} | 工具: {} | 功能: {} | 标签: {} | 核心命令特征: {}",
-        tool.category,
-        tool.name,
-        description,
-        tool.tags.join(", "),
-        tool.extracted_commands.join(", ")
-    )
 }
 
 #[cfg(test)]

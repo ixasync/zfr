@@ -1,6 +1,5 @@
 """Exercise the shipped archive with an empty cache and a local proxy that denies and counts requests."""
 import json
-import math
 import os
 import shutil
 import socketserver
@@ -25,10 +24,19 @@ def check(package, directory, proxy):
     binary.chmod(0o755)
     root = directory / ".zfr"
     workspace = root / "workspace"
-    entry = workspace / "git/encoding/run.py"
-    entry.parent.mkdir(parents=True)
-    entry.write_text("# @desc 解释 Git 文件名乱码的显示设置\nimport subprocess\n"
-                     "subprocess.run(['git', 'config', '--get', 'core.quotepath'])\n", encoding="utf-8")
+    author = workspace / "git/author/run.py"
+    author.parent.mkdir(parents=True)
+    author.write_text(
+        "import argparse, subprocess\n"
+        "parser = argparse.ArgumentParser(description='Change the Git author on the latest commit')\n"
+        "parser.add_argument('--author', required=True, help='New name and email')\n"
+        "args = parser.parse_args()\n"
+        "subprocess.run(['git', 'commit', '--amend', '--no-edit', '--author', args.author], check=True)\n",
+        encoding="utf-8",
+    )
+    disk = workspace / "system/disk/run.py"
+    disk.parent.mkdir(parents=True)
+    disk.write_text("import shutil\nprint(shutil.disk_usage('.').free)\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(workspace)], check=True)
     (root / "config.toml").write_text('[workspace]\nrepo = "local-fixture"\n', encoding="utf-8")
     env = {**os.environ, "HOME": str(directory), "USERPROFILE": str(directory),
@@ -36,28 +44,28 @@ def check(package, directory, proxy):
     for key in ("http_proxy", "https_proxy", "all_proxy"):
         env[key] = env[key.upper()] = proxy
 
-    def query(text):
-        return subprocess.run([str(binary), text], env=env, capture_output=True,
-                              encoding="utf-8", timeout=90, check=True).stdout
+    def run(*args: str) -> str:
+        return subprocess.run([str(binary), *args], env=env, capture_output=True,
+                              encoding="utf-8", timeout=600, check=True).stdout
 
     ai = root / "ai"
     index = ai / "index.json"
-    assert "git/encoding" in query("encoding")
+    assert "git/author" in run("author")
+    assert "git/author" in run("author 参数")
     assert not (ai / "assets.lock").exists() and not index.exists()
-    assert "git/encoding" in query("Git 文件名乱码的显示设置")
+
+    run("update", "index-worker")
     data = json.loads(index.read_text(encoding="utf-8"))
-    assert data["model_name"] == "BAAI/bge-m3"
-    records = data["tools"]
-    assert len(records) == 1
-    embeddings = records[0]["embeddings"]
-    assert set(embeddings) == {"summary", "comments", "keywords", "pinyin"}
-    for v in embeddings.values():
-        assert len(v) == 1024 and abs(math.sqrt(sum(x * x for x in v)) - 1) < 1e-5
-    libs = [p for p in (ai / "runtime").rglob("*") if p.is_file()]
-    assert len(libs) == 1 and not (ai / "models").exists()
-    stamp = libs[0].stat().st_mtime_ns
-    query("如何查看路径的字符编码")
-    assert libs[0].stat().st_mtime_ns == stamp
+    assert data["model_name"] == "Qwen/Qwen2.5-Coder-1.5B-Instruct"
+    assert len(data["tools"]) == 2
+    for record in data["tools"]:
+        assert set(record["assets"]) == {"zh", "en"}
+        for asset in record["assets"].values():
+            assert asset["summary"] and asset["keywords"]
+    assert "git/author" in run("作者")
+    assert "git/author" in run("author 参数")
+    assert "git/author" in run("我想改一下提交记录里的名字")
+    assert not (ai / "assets.lock").exists() and not (ai / "models").exists()
 
 
 def main():
@@ -79,7 +87,7 @@ def main():
             thread.join()
     assert not requests, "Release attempted to access the network"
     print(
-        "Verified packaged CLI: exact match, offline 1024-dimensional inference, cached runtime, zero proxy requests."
+        "Verified packaged CLI: bilingual indexing, literal and semantic search, zero proxy requests."
     )
 
 

@@ -20,7 +20,7 @@ impl fmt::Display for Offline {
 }
 impl std::error::Error for Offline {}
 
-/// The custom mirror serves flat, byte-identical files (including the original runtime wheel).
+/// The custom mirror serves flat, byte-identical files.
 pub(super) fn sources(filename: &str, upstream: [String; 2]) -> Result<Vec<String>> {
     let mut urls = Vec::new();
     if let Some(raw) = env::var_os("ZFR_MIRROR_URL").filter(|v| !v.is_empty()) {
@@ -31,7 +31,7 @@ pub(super) fn sources(filename: &str, upstream: [String; 2]) -> Result<Vec<Strin
             "ZFR_MIRROR_URL must be an HTTP or HTTPS URL with a hostname"
         );
         base.path_segments_mut()
-            .expect("HTTP URL")
+            .map_err(|_| anyhow::anyhow!("ZFR_MIRROR_URL must have a hierarchical path"))?
             .pop_if_empty()
             .push(filename);
         urls.push(base.to_string());

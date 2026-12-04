@@ -98,11 +98,6 @@ jobs:
               test -s "$binary"
               if [[ $platform == linux ]]; then
                 readelf --file-header "$binary" > /dev/null
-                headers=$(readelf --program-headers "$binary")
-                if [[ $headers != *INTERP* ]]; then
-                  echo "::error::$binary needs a dynamic loader for ONNX Runtime"
-                  exit 1
-                fi
               fi
               sha256sum "$binary" >> "$base.sha256"
             done

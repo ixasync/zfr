@@ -1,13 +1,12 @@
 use std::fs::File;
 use std::io::{BufReader, BufWriter, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const MODEL: &str = "BAAI/bge-m3";
-pub const DIM: usize = 1024;
-pub(super) const INDEX_VERSION: &str = "1.3";
+pub const MODEL: &str = "Qwen/Qwen2.5-Coder-1.5B-Instruct";
+const INDEX_VERSION: &str = "2.0";
 
 #[derive(Serialize, Deserialize)]
 pub struct Index {
@@ -35,8 +34,8 @@ pub struct Record {
     pub keywords: Vec<String>,
     #[serde(default)]
     pub pinyin: Pinyin,
-    #[serde(default)]
-    pub embeddings: Embeddings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<BilingualAssets>,
     #[serde(default)]
     pub extracted_commands: Vec<String>,
 }
@@ -47,26 +46,63 @@ pub struct Pinyin {
     pub initials: String,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-pub struct Embeddings {
-    pub summary: Vec<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub comments: Option<Vec<f32>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub keywords: Option<Vec<f32>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pinyin: Option<Vec<f32>>,
+#[derive(Serialize, Deserialize)]
+pub struct BilingualAssets {
+    pub zh: LanguageAsset,
+    pub en: LanguageAsset,
 }
 
-impl Embeddings {
-    pub fn semantic(&self) -> impl Iterator<Item = &[f32]> {
-        [
-            Some(self.summary.as_slice()),
-            self.comments.as_deref(),
-            self.keywords.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
+#[derive(Serialize, Deserialize)]
+pub struct LanguageAsset {
+    pub summary: String,
+    pub keywords: Vec<String>,
+}
+
+impl BilingualAssets {
+    pub fn parse(response: &str) -> Result<Self> {
+        let response = response.trim();
+        let response = response
+            .strip_prefix("```json")
+            .or_else(|| response.strip_prefix("```"))
+            .and_then(|body| body.trim().strip_suffix("```"))
+            .unwrap_or(response);
+        let assets: Self = serde_json::from_str(response).context("invalid Qwen tool card JSON")?;
+        assets.validate()
+    }
+
+    pub fn validate(mut self) -> Result<Self> {
+        for asset in [&mut self.zh, &mut self.en] {
+            asset.summary = asset
+                .summary
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            ensure!(
+                !asset.summary.is_empty() && asset.summary.chars().count() <= 400,
+                "invalid Qwen tool summary"
+            );
+            for keyword in &mut asset.keywords {
+                *keyword = keyword
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase();
+            }
+            asset
+                .keywords
+                .retain(|word| !word.is_empty() && word.chars().count() <= 80);
+            asset.keywords.sort_unstable();
+            asset.keywords.dedup();
+            asset.keywords.truncate(16);
+            ensure!(!asset.keywords.is_empty(), "missing Qwen tool keywords");
+        }
+        ensure!(
+            self.zh.summary.chars().any(super::card::is_han)
+                && !self.en.summary.chars().any(super::card::is_han)
+                && self.en.summary.chars().any(|ch| ch.is_ascii_alphabetic()),
+            "Qwen must supply both Chinese and English summaries"
+        );
+        Ok(self)
     }
 }
 
@@ -91,20 +127,6 @@ impl Index {
         if index.model_name != MODEL || index.version != INDEX_VERSION {
             return Ok(None);
         }
-        for tool in &index.tools {
-            for embedding in tool
-                .embeddings
-                .semantic()
-                .chain(tool.embeddings.pinyin.as_deref())
-            {
-                let norm2: f64 = embedding.iter().map(|&x| f64::from(x).powi(2)).sum();
-                ensure!(
-                    embedding.len() == DIM && (norm2 - 1.).abs() < 1e-4,
-                    "invalid embedding for {}; run zfr update",
-                    tool.id
-                );
-            }
-        }
         Ok(Some(index))
     }
 
@@ -125,10 +147,6 @@ impl Index {
     }
 }
 
-pub fn model_dir(ai: &Path) -> PathBuf {
-    ai.join("models/bge-m3")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,12 +159,10 @@ mod tests {
             action: "encoding".into(),
             entrypoint: None,
         };
-        let mut record =
+        let record =
             crate::ai::card::extract(&tool, "git/encoding/run.py".into(), String::new(), b"");
-        record.embeddings.summary = vec![0.; 768];
-        record.embeddings.summary[0] = 1.;
         let mut index = Index::new(String::new(), vec![record]);
-        index.model_name = "BAAI/bge-base-zh-v1.5".into();
+        index.model_name = "BAAI/bge-m3".into();
         index.save(ai.path())?;
 
         assert!(Index::read(ai.path())?.is_none());
@@ -154,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn single_vector_index_for_current_model_is_a_cache_miss() -> Result<()> {
+    fn previous_schema_is_a_cache_miss() -> Result<()> {
         let ai = tempfile::tempdir()?;
         std::fs::write(
             ai.path().join("index.json"),
