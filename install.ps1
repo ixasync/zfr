@@ -40,6 +40,10 @@ try {
         }
     } elseif ($binary) {
         Copy-Item -LiteralPath $binary -Destination $stage
+        $assetDir = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $binary).Path) 'assets'
+        if (Test-Path -LiteralPath $assetDir -PathType Container) {
+            Copy-Item -LiteralPath $assetDir -Destination (Join-Path $fresh 'self\assets') -Recurse
+        }
     } else {
         $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
         $arch = switch ($machine) {

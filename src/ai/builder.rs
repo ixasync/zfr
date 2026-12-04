@@ -104,17 +104,19 @@ pub fn build(config: &Config, force: bool, engine: &mut Option<Engine>) -> Resul
 pub fn offline_cards(config: &Config, tools: &[Tool]) -> Result<Vec<Record>> {
     tools
         .iter()
-        .filter_map(|tool| tool.entrypoint.as_ref().map(|path| (tool, path)))
-        .map(|(tool, path)| {
-            let mut prefix = Vec::new();
-            File::open(config.workspace().join(path))?
-                .take(64 * 1024)
-                .read_to_end(&mut prefix)?;
-            let relative = path
-                .to_str()
-                .ok_or_else(|| anyhow!("non-UTF-8 entry point"))?
-                .replace(std::path::MAIN_SEPARATOR, "/");
-            Ok(card::extract(tool, relative, String::new(), &prefix))
-        })
+        .filter_map(|tool| tool.entrypoint.as_ref().map(|entry| (tool, entry)))
+        .map(|(tool, entry)| read_card(config, tool, entry))
         .collect()
+}
+
+pub(super) fn read_card(config: &Config, tool: &Tool, entry: &Path) -> Result<Record> {
+    let mut prefix = Vec::new();
+    File::open(config.workspace().join(entry))?
+        .take(64 * 1024)
+        .read_to_end(&mut prefix)?;
+    let relative = entry
+        .to_str()
+        .ok_or_else(|| anyhow!("non-UTF-8 entry point"))?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    Ok(card::extract(tool, relative, String::new(), &prefix))
 }

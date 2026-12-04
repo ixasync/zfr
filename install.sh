@@ -49,6 +49,8 @@ if [ "$dev" = true ]; then
     mv "$stage/bin/zfr" "$stage/zfr.tmp"
 elif [ -n "$binary" ]; then
     cp -- "$binary" "$stage/zfr.tmp"
+    assets=$(dirname "$binary")/assets
+    if [ -d "$assets" ]; then cp -R "$assets" "$fresh/self/assets"; fi
 else
     case $(uname -s) in
         Linux) platform=linux ;;

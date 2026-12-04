@@ -1,10 +1,11 @@
 mod assets;
+mod download;
 mod platform;
 mod tokenizer;
 
 use super::store::DIM;
 use anyhow::{Context, Result, ensure};
-pub(crate) use assets::Offline;
+pub(crate) use download::Offline;
 use ort::{session::Session, value::Tensor};
 use std::path::Path;
 use tokenizer::WordPiece;
@@ -16,15 +17,20 @@ pub struct Engine {
 
 impl Engine {
     pub fn load(ai: &Path) -> Result<Self> {
-        let (tokens, weights, library) = assets::acquire(ai)?;
+        let assets = assets::acquire(ai)?;
+        let library = assets.library;
         ort::init_from(&library)
             .with_context(|| format!("cannot load {}", library.display()))?
             .commit();
-        let session = Session::builder()?
-            .with_intra_threads(std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))?
-            .commit_from_file(weights)?;
+        let builder = Session::builder()?.with_intra_threads(
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
+        )?;
+        let session = match assets.weights {
+            assets::ModelSource::Memory(bytes) => builder.commit_from_memory(bytes)?,
+            assets::ModelSource::File(path) => builder.commit_from_file(path)?,
+        };
         Ok(Self {
-            tokenizer: WordPiece::load(&tokens)?,
+            tokenizer: WordPiece::load(assets.tokenizer)?,
             session,
         })
     }

@@ -1,0 +1,238 @@
+use std::{
+    env, fmt, fs,
+    io::{self, IsTerminal, Write},
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+use crate::ai::store::file_digest;
+use anyhow::{Context, Result, bail, ensure};
+
+#[derive(Debug)]
+pub(crate) struct Offline;
+
+impl fmt::Display for Offline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("所有下载源均不可用，请检查网络、代理或 ZFR_MIRROR_URL")
+    }
+}
+impl std::error::Error for Offline {}
+
+/// The custom mirror serves flat, byte-identical files (including the original runtime wheel).
+pub(super) fn sources(filename: &str, upstream: [String; 2]) -> Result<Vec<String>> {
+    let mut urls = Vec::new();
+    if let Some(raw) = env::var_os("ZFR_MIRROR_URL").filter(|v| !v.is_empty()) {
+        let mut base = url::Url::parse(raw.to_str().context("ZFR_MIRROR_URL 需要 UTF-8 URL")?)
+            .context("ZFR_MIRROR_URL 无效")?;
+        ensure!(
+            matches!(base.scheme(), "https" | "http") && base.host().is_some(),
+            "ZFR_MIRROR_URL 需要 HTTP(S) 地址"
+        );
+        base.path_segments_mut()
+            .expect("HTTP URL")
+            .pop_if_empty()
+            .push(filename);
+        urls.push(base.to_string());
+    }
+    urls.extend(upstream);
+    Ok(urls)
+}
+
+#[derive(Default)]
+pub(super) struct Progress {
+    started: bool,
+    tty: bool,
+}
+
+impl Progress {
+    fn show(&mut self, name: &str, bytes: u64, size: u64) {
+        if !self.started {
+            self.started = true;
+            self.tty = io::stderr().is_terminal();
+            if !self.tty {
+                eprintln!("正在初始化离线语义引擎，仅需一次…");
+            }
+        }
+        if self.tty {
+            let pct = (bytes.min(size) * 100 / size) as usize;
+            let bars = pct / 5;
+            let mut out = io::stderr().lock();
+            let _ = write!(
+                out,
+                "\r正在初始化离线语义引擎  [{}{}] {:3}%  {} ({:.1} MB)\x1b[K",
+                "=".repeat(bars),
+                " ".repeat(20 - bars),
+                pct,
+                name,
+                size as f64 / 1e6
+            );
+            let _ = out.flush();
+        }
+    }
+}
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if self.started && self.tty {
+            eprintln!();
+        }
+    }
+}
+
+pub(super) fn verified(path: &Path, digest: &str) -> Result<bool> {
+    Ok(path.try_exists()? && file_digest(path)? == digest)
+}
+
+fn length(path: &Path) -> io::Result<u64> {
+    match path.metadata() {
+        Ok(m) => Ok(m.len()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+fn discard(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Serialize callers with assets.lock. Keep a partial across sources and process restarts.
+pub(super) fn fetch(
+    dest: &Path,
+    urls: &[String],
+    digest: &str,
+    size: u64,
+    label: &str,
+    progress: &mut Progress,
+) -> Result<()> {
+    let dir = dest.parent().context("invalid asset destination")?;
+    fs::create_dir_all(dir)?;
+    let part = dir.join(format!("{digest}.part"));
+    if length(&part)? == size && verified(&part, digest)? {
+        return publish(&part, dest);
+    }
+    if length(&part)? >= size {
+        discard(&part)?;
+    }
+    let mut bad_checksum = false;
+    for url in urls {
+        loop {
+            let offset = length(&part)?;
+            let (code, http) = transfer(url, &part, size, label, progress)?;
+            match code {
+                Some(0) => {
+                    if length(&part)? == size && verified(&part, digest)? {
+                        return publish(&part, dest);
+                    }
+                    bad_checksum = true;
+                    discard(&part)?;
+                    if offset > 0 {
+                        continue;
+                    }
+                }
+                // A server may ignore Range or reject a now-stale offset.
+                Some(33 | 36) if offset > 0 => {
+                    discard(&part)?;
+                    continue;
+                }
+                _ if http == "416" && offset > 0 => {
+                    discard(&part)?;
+                    continue;
+                }
+                Some(23) => bail!("无法写入下载缓存 {}", dir.display()),
+                Some(63) => {
+                    bad_checksum = true;
+                    discard(&part)?;
+                }
+                _ => {}
+            }
+            break;
+        }
+    }
+    if bad_checksum {
+        bail!("{label} 完整性校验失败，未安装该资源");
+    }
+    Err(Offline.into())
+}
+
+fn publish(part: &Path, dest: &Path) -> Result<()> {
+    fs::OpenOptions::new().write(true).open(part)?.sync_all()?;
+    fs::rename(part, dest).with_context(|| format!("cannot install {}", dest.display()))
+}
+
+fn transfer(
+    url: &str,
+    part: &Path,
+    size: u64,
+    label: &str,
+    progress: &mut Progress,
+) -> Result<(Option<i32>, String)> {
+    let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    // curl handles HTTPS_PROXY/https_proxy, ALL_PROXY and NO_PROXY itself. Also support
+    // environments which set just HTTP_PROXY for all their outbound connections.
+    let http_proxy = env::var_os("http_proxy")
+        .or_else(|| env::var_os("HTTP_PROXY").filter(|_| env::var_os("REQUEST_METHOD").is_none()));
+    if let Some(proxy) = http_proxy {
+        cmd.env("http_proxy", &proxy);
+        if env::var_os("https_proxy")
+            .or_else(|| env::var_os("HTTPS_PROXY"))
+            .is_none()
+        {
+            cmd.env("https_proxy", proxy);
+        }
+    }
+    let protocols = if url.starts_with("http://") {
+        "=http,https"
+    } else {
+        "=https"
+    };
+    let mut child = cmd
+        .args([
+            "--disable",
+            "--silent",
+            "--fail",
+            "--location",
+            "--globoff",
+            "--proto",
+            protocols,
+            "--proto-redir",
+            protocols,
+            "--connect-timeout",
+            "4",
+            "--speed-limit",
+            "256",
+            "--speed-time",
+            "12",
+            "--max-time",
+            "240",
+            "--max-filesize",
+            &size.to_string(),
+            "--continue-at",
+            "-",
+            "--output",
+        ])
+        .arg(part)
+        .args(["--write-out", "%{http_code}", "--url", url])
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("初始化资源需要 curl")?;
+    progress.show(label, length(part)?, size);
+    if progress.tty {
+        while child.try_wait()?.is_none() {
+            thread::sleep(Duration::from_millis(150));
+            progress.show(label, length(part)?, size);
+        }
+    }
+    let output = child.wait_with_output()?;
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+    ))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,7 @@
 pub(crate) mod builder;
 mod card;
 mod engine;
+mod rules;
 mod search;
 mod store;
 

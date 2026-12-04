@@ -1,0 +1,57 @@
+{
+  "model_root": "Xenova/bge-small-zh-v1.5/resolve/75c43b069aac4d136ba6bc1122f995fedcfd2781",
+  "tokenizer": {
+    "path": "tokenizer.json",
+    "sha256": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+    "size": 439125
+  },
+  "weights": {
+    "path": "onnx/model_quantized.onnx",
+    "sha256": "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc",
+    "size": 24010842
+  },
+  "runtimes": {
+    "macos-aarch64": {
+      "url": "https://files.pythonhosted.org/packages/1b/9e/f748cd64161213adeef83d0cb16cb8ace1e62fa501033acdd9f9341fff57/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl",
+      "sha256": "b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321",
+      "size": 17195929,
+      "member": "onnxruntime/capi/libonnxruntime.1.23.2.dylib",
+      "library_sha256": "92500010659b052368797e30c1841956b0efd699a8061ef8b3b25f27449c86e7"
+    },
+    "macos-x86_64": {
+      "url": "https://files.pythonhosted.org/packages/91/9d/a81aafd899b900101988ead7fb14974c8a58695338ab6a0f3d6b0100f30b/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_x86_64.whl",
+      "sha256": "218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b",
+      "size": 19157705,
+      "member": "onnxruntime/capi/libonnxruntime.1.23.2.dylib",
+      "library_sha256": "41e7960eccef34f60ca21d091d37bc97d0e70a0b4ce902babf5f795a76e1af74"
+    },
+    "linux-aarch64": {
+      "url": "https://files.pythonhosted.org/packages/3c/35/4e40f2fba272a6698d62be2cd21ddc3675edfc1a4b9ddefcc4648f115315/onnxruntime-1.23.2-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+      "sha256": "76ff670550dc23e58ea9bc53b5149b99a44e63b34b524f7b8547469aaa0dcb8c",
+      "size": 15226915,
+      "member": "onnxruntime/capi/libonnxruntime.so.1.23.2",
+      "library_sha256": "ab8c4363e06ac80b3d1279ea55ebea44e906c5b131ba783ff684a067540c0e94"
+    },
+    "linux-x86_64": {
+      "url": "https://files.pythonhosted.org/packages/ef/88/9cc25d2bafe6bc0d4d3c1db3ade98196d5b355c0b273e6a5dc09c5d5d0d5/onnxruntime-1.23.2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "0f9b4ae77f8e3c9bee50c27bc1beede83f786fe1d52e99ac85aa8d65a01e9b77",
+      "size": 17382649,
+      "member": "onnxruntime/capi/libonnxruntime.so.1.23.2",
+      "library_sha256": "718c3fb0785d5ea06061b92c32ce4ad35be1bd4c71ae6192efe06f1ab21f0f8a"
+    },
+    "windows-x86_64": {
+      "url": "https://files.pythonhosted.org/packages/c0/b4/569d298f9fc4d286c11c45e85d9ffa9e877af12ace98af8cab52396e8f46/onnxruntime-1.23.2-cp312-cp312-win_amd64.whl",
+      "sha256": "25de5214923ce941a3523739d34a520aac30f21e631de53bba9174dc9c004435",
+      "size": 13470528,
+      "member": "onnxruntime/capi/onnxruntime.dll",
+      "library_sha256": "462ea8e85b881b26388c595f96b1b9b39e57565aa4725fe29136695c1ead179f"
+    },
+    "windows-aarch64": {
+      "url": "https://files.pythonhosted.org/packages/43/06/8b8ec6e9e6a474fcd5d772453f627ad4549dfe3ab8c0bf70af5afcde551b/onnxruntime-1.24.4-cp312-cp312-win_arm64.whl",
+      "sha256": "e6214096e14b7b52e3bee1903dc12dc7ca09cb65e26664668a4620cc5e6f9a90",
+      "size": 12270275,
+      "member": "onnxruntime/capi/onnxruntime.dll",
+      "library_sha256": "8074abb34bee85312d49c39f1cde276d97aa5c27f5fe370727c8a46192086a0f"
+    }
+  }
+}

@@ -6,6 +6,7 @@ use pinyin::ToPinyin;
 use super::{
     builder,
     engine::{Engine, Offline, cosine},
+    rules,
     store::{Index, Record},
 };
 use crate::{config::Config, types::Tool};
@@ -14,8 +15,53 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     let query = query.trim();
     ensure!(!query.is_empty(), "enter a search query");
     let ai = config.root.join("ai");
+    let normalized = query.to_lowercase();
+    if let Some(tool) = rules::named(tools, &normalized) {
+        rules::show(&builder::read_card(
+            config,
+            tool,
+            tool.entrypoint.as_ref().unwrap(),
+        )?);
+        return Ok(());
+    }
+    let visible: HashSet<_> = tools
+        .iter()
+        .filter_map(|t| t.entrypoint.as_deref())
+        .collect();
+    let previous = Index::read(&ai)?;
+    if let Some(index) = &previous {
+        if let Some(hit) = rules::unique(index.tools.iter().filter(|r| {
+            visible.contains(std::path::Path::new(&r.entrypoint)) && rules::keyword(r, &normalized)
+        })) {
+            rules::show(hit);
+            return Ok(());
+        }
+    } else {
+        // A scoped query such as git乱码 only needs headers from its category.
+        let mut found = None;
+        for tool in tools
+            .iter()
+            .filter(|t| rules::category_term(&normalized, &t.category).is_some())
+        {
+            let Some(entry) = &tool.entrypoint else {
+                continue;
+            };
+            let card = builder::read_card(config, tool, entry)?;
+            if rules::keyword(&card, &normalized) {
+                if found.is_some() {
+                    found = None;
+                    break;
+                }
+                found = Some(card);
+            }
+        }
+        if let Some(hit) = found {
+            rules::show(&hit);
+            return Ok(());
+        }
+    }
     let mut engine = None;
-    let index = match Index::read(&ai)? {
+    let index = match previous {
         Some(index) => Ok(index),
         None => {
             let _lock = config.lock().map_err(anyhow::Error::msg)?;
@@ -48,11 +94,9 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         }
         Err(e) => return Err(e),
     };
-    let visible: HashSet<_> = tools.iter().filter_map(|t| t.entrypoint.as_ref()).collect();
-    let normalized = query.to_lowercase();
     let mut results = Vec::new();
     for record in &records {
-        if !visible.contains(&std::path::PathBuf::from(&record.entrypoint)) {
+        if !visible.contains(std::path::Path::new(&record.entrypoint)) {
             continue;
         }
         let keyword = keyword_score(&normalized, record);
@@ -79,7 +123,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
 }
 
 fn offline_notice() {
-    eprintln!("Model download unavailable offline. Ranking by keywords and pinyin.");
+    eprintln!("离线资源暂不可用，已使用本地关键词和拼音检索。");
 }
 
 const SYNONYMS: &[&[&str]] = &[

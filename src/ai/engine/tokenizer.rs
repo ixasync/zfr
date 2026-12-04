@@ -1,12 +1,16 @@
+use super::assets::ModelSource;
 use anyhow::{Result, anyhow, ensure};
-use std::path::Path;
 use tokenizers::{Encoding, Tokenizer, TruncationParams};
 
 pub(super) struct WordPiece(Tokenizer);
 
 impl WordPiece {
-    pub fn load(path: &Path) -> Result<Self> {
-        let mut tokenizer = Tokenizer::from_file(path).map_err(|e| anyhow!("{e}"))?;
+    pub fn load(source: ModelSource) -> Result<Self> {
+        let mut tokenizer = match source {
+            ModelSource::Memory(bytes) => Tokenizer::from_bytes(bytes),
+            ModelSource::File(path) => Tokenizer::from_file(path),
+        }
+        .map_err(|e| anyhow!("{e}"))?;
         ensure!(
             tokenizer.token_to_id("[CLS]") == Some(101)
                 && tokenizer.token_to_id("[SEP]") == Some(102),
@@ -34,7 +38,7 @@ mod tests {
     #[ignore = "downloads the pinned BGE tokenizer on first use"]
     fn official_wordpiece_ids() -> Result<()> {
         let ai = dirs::home_dir().unwrap().join(".zfr/ai");
-        let tokenizer = WordPiece::load(&super::super::assets::tokenizer_file(&ai)?)?;
+        let tokenizer = WordPiece::load(super::super::assets::tokenizer(&ai)?)?;
         for (text, ids) in [
             (
                 "配置 Swap 虚拟内存",
