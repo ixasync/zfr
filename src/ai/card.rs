@@ -254,6 +254,38 @@ fn push_term(terms: &mut Vec<String>, term: &str, limit: usize) {
     }
 }
 
+fn is_code_stop_word(word: &str) -> bool {
+    const CODE_STOP_WORDS: &[&str] = &[
+        "param",
+        "write-output",
+        "write-host",
+        "echo",
+        "printf",
+        "export",
+        "local",
+        "set",
+        "return",
+        "exit",
+        "if",
+        "then",
+        "else",
+        "elif",
+        "fi",
+        "for",
+        "foreach",
+        "while",
+        "do",
+        "done",
+        "case",
+        "esac",
+        "function",
+        "def",
+    ];
+    CODE_STOP_WORDS
+        .iter()
+        .any(|stop| stop.eq_ignore_ascii_case(word))
+}
+
 fn extract_commands(line: &str, commands: &mut Vec<String>) {
     if line.starts_with(['#', ':']) {
         return;
@@ -263,7 +295,11 @@ fn extract_commands(line: &str, commands: &mut Vec<String>) {
         .or_else(|| line.strip_prefix("from "))
     {
         for name in module.split(" import ").next().unwrap_or("").split(',') {
-            if let Some(name) = name.split_whitespace().next() {
+            if let Some(name) = name
+                .split_whitespace()
+                .next()
+                .filter(|name| !is_code_stop_word(name))
+            {
                 push_term(commands, name, 24);
             }
         }
@@ -274,28 +310,16 @@ fn extract_commands(line: &str, commands: &mut Vec<String>) {
             .split_whitespace()
             .map(|w| w.trim_start_matches('@'));
         let Some(word) = words.find(|w| {
-            !matches!(
-                *w,
-                "if" | "then" | "do" | "sudo" | "exec" | "command" | "env"
-            ) && !w.contains('=')
+            !["if", "then", "do", "sudo", "exec", "command", "env"]
+                .iter()
+                .any(|prefix| prefix.eq_ignore_ascii_case(w))
+                && !w.contains('=')
         }) else {
             continue;
         };
         let word = word.rsplit('/').next().unwrap_or(word);
-        if matches!(
-            word,
-            "echo"
-                | "printf"
-                | "set"
-                | "fi"
-                | "done"
-                | "esac"
-                | "else"
-                | "for"
-                | "while"
-                | "exit"
-                | "return"
-        ) || !word.starts_with(|c: char| c.is_ascii_alphabetic())
+        if is_code_stop_word(word)
+            || !word.starts_with(|c: char| c.is_ascii_alphabetic())
             || !word
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))

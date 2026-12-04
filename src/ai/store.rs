@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MODEL: &str = "BAAI/bge-m3";
 pub const DIM: usize = 1024;
-pub(super) const INDEX_VERSION: &str = "1.2";
+pub(super) const INDEX_VERSION: &str = "1.3";
 
 #[derive(Serialize, Deserialize)]
 pub struct Index {
