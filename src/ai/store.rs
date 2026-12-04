@@ -1,5 +1,5 @@
-use std::fs::File;
-use std::io::{BufReader, BufWriter, ErrorKind, Write};
+use std::fs::{self, File};
+use std::io::{BufReader, ErrorKind};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -131,12 +131,9 @@ impl Index {
     }
 
     pub fn save(&self, ai: &Path) -> Result<()> {
-        let mut stage = tempfile::NamedTempFile::new_in(ai)?;
-        {
-            let mut writer = BufWriter::new(&mut stage);
-            serde_json::to_writer(&mut writer, self)?;
-            writer.flush()?;
-        }
+        let stage = tempfile::NamedTempFile::new_in(ai)?;
+        let utf8 = serde_json::to_vec(self)?;
+        fs::write(stage.path(), &utf8)?;
         stage.as_file().sync_all()?;
         stage
             .persist(ai.join("index.json"))
@@ -150,6 +147,48 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_writes_chinese_as_utf8_bytes() -> Result<()> {
+        let ai = tempfile::tempdir()?;
+        let tool = crate::types::Tool {
+            category: "git".into(),
+            action: "author".into(),
+            entrypoint: None,
+        };
+        let mut record =
+            crate::ai::card::extract(&tool, "git/author/run.py".into(), String::new(), b"");
+        record.assets = Some(BilingualAssets {
+            zh: LanguageAsset {
+                summary: "设置作者".into(),
+                keywords: vec!["作者".into()],
+            },
+            en: LanguageAsset {
+                summary: "Set the author".into(),
+                keywords: vec!["author".into()],
+            },
+        });
+        Index::new(String::new(), vec![record]).save(ai.path())?;
+
+        let bytes = fs::read(ai.path().join("index.json"))?;
+        let text = std::str::from_utf8(&bytes)?;
+        assert!(text.contains("设置作者"));
+        assert!(
+            bytes
+                .windows("设置作者".len())
+                .any(|part| part == "设置作者".as_bytes())
+        );
+        assert_eq!(
+            Index::read(ai.path())?.unwrap().tools[0]
+                .assets
+                .as_ref()
+                .unwrap()
+                .zh
+                .summary,
+            "设置作者"
+        );
+        Ok(())
+    }
 
     #[test]
     fn previous_model_index_is_a_cache_miss() -> Result<()> {
