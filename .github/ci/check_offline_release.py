@@ -40,7 +40,7 @@ def check(package, directory, proxy):
     subprocess.run(["git", "init", "-q", str(workspace)], check=True)
     (root / "config.toml").write_text('[workspace]\nrepo = "local-fixture"\n', encoding="utf-8")
     env = {**os.environ, "HOME": str(directory), "USERPROFILE": str(directory),
-           "NO_PROXY": "", "no_proxy": "", "ZFR_MIRROR_URL": proxy}
+           "NO_PROXY": "", "no_proxy": ""}
     for key in ("http_proxy", "https_proxy", "all_proxy"):
         env[key] = env[key.upper()] = proxy
 

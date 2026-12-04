@@ -27,7 +27,7 @@ fn main() -> Result<()> {
     if env::var_os("CARGO_FEATURE_BUNDLED_AI").is_none() {
         return Ok(());
     }
-    println!("cargo:rerun-if-env-changed=ZFR_MIRROR_URL");
+    println!("cargo:rerun-if-env-changed=HF_ENDPOINT");
     let platform = format!(
         "{}-{}",
         env::var("CARGO_CFG_TARGET_OS")?,

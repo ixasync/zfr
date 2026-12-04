@@ -5,6 +5,16 @@ use std::{
     net::TcpListener,
 };
 
+#[test]
+fn hub_endpoint_keeps_repository_and_revision_path() -> Result<()> {
+    let source = "Qwen/model/resolve/revision/weights.gguf";
+    assert_eq!(
+        hub_url("https://mirror.example/hub/", source)?,
+        "https://mirror.example/hub/Qwen/model/resolve/revision/weights.gguf"
+    );
+    Ok(())
+}
+
 fn server(responses: Vec<&'static str>) -> io::Result<(String, thread::JoinHandle<Vec<String>>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/file", listener.local_addr()?);

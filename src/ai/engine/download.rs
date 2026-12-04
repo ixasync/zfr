@@ -15,29 +15,43 @@ pub(crate) struct Offline;
 
 impl fmt::Display for Offline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Could not reach any download source. Check your connection, proxy settings, or ZFR_MIRROR_URL.")
+        f.write_str("Could not reach the Hugging Face model source. Check HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, or HF_ENDPOINT.")
     }
 }
 impl std::error::Error for Offline {}
 
-/// The custom mirror serves flat, byte-identical files.
-pub(super) fn sources(filename: &str, upstream: [String; 2]) -> Result<Vec<String>> {
+pub(super) fn sources(source: &str) -> Result<Vec<String>> {
+    let endpoint = env::var_os("HF_ENDPOINT")
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("HF_ENDPOINT must be valid UTF-8"))
+        })
+        .transpose()?;
     let mut urls = Vec::new();
-    if let Some(raw) = env::var_os("ZFR_MIRROR_URL").filter(|v| !v.is_empty()) {
-        let mut base = url::Url::parse(raw.to_str().context("ZFR_MIRROR_URL must be valid UTF-8")?)
-            .context("invalid URL in ZFR_MIRROR_URL")?;
-        ensure!(
-            matches!(base.scheme(), "https" | "http") && base.host().is_some(),
-            "ZFR_MIRROR_URL must be an HTTP or HTTPS URL with a hostname"
-        );
-        base.path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("ZFR_MIRROR_URL must have a hierarchical path"))?
-            .pop_if_empty()
-            .push(filename);
-        urls.push(base.to_string());
+    if let Some(endpoint) = endpoint {
+        urls.push(hub_url(&endpoint, source)?);
     }
-    urls.extend(upstream);
+    urls.push(hub_url("https://huggingface.co", source)?);
+    urls.dedup();
     Ok(urls)
+}
+
+fn hub_url(endpoint: &str, source: &str) -> Result<String> {
+    let mut url = url::Url::parse(endpoint).context("invalid URL in HF_ENDPOINT")?;
+    ensure!(
+        matches!(url.scheme(), "https" | "http")
+            && url.host().is_some()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "HF_ENDPOINT must be an HTTP or HTTPS Hub base URL"
+    );
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("HF_ENDPOINT must have a hierarchical path"))?
+        .pop_if_empty()
+        .extend(source.split('/'));
+    Ok(url.into())
 }
 
 #[derive(Default)]

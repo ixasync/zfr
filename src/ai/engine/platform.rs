@@ -51,13 +51,7 @@ impl ModelFile {
                 return Ok(path);
             }
         }
-        let urls = download::sources(
-            name,
-            [
-                format!("https://hf-mirror.com/{}", self.source),
-                format!("https://huggingface.co/{}", self.source),
-            ],
-        )?;
+        let urls = download::sources(&self.source)?;
         download::fetch(&dest, &urls, &self.sha256, self.size, name, progress)?;
         Ok(dest)
     }
