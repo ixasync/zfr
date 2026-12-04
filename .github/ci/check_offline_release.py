@@ -62,6 +62,9 @@ def check(package, directory, proxy):
         assert set(record["assets"]) == {"zh", "en"}
         for asset in record["assets"].values():
             assert asset["summary"] and asset["keywords"]
+            assert asset["purpose"] and isinstance(asset["effects"], str)
+            assert isinstance(asset["parameters"], list)
+            assert isinstance(asset["help"], str)
     assert "git/author" in run("作者")
     assert "git/author" in run("author 参数")
     assert "git/author" in run("我想改一下提交记录里的名字")

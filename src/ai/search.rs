@@ -33,7 +33,11 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     );
     let matches = lexical_matches(&normalized, &records);
     if !matches.is_empty() {
-        show(matches.into_iter().take(5).map(|(_, record)| record), query);
+        show(
+            matches.into_iter().take(5).map(|(_, record)| record),
+            query,
+            false,
+        );
         return Ok(());
     }
 
@@ -42,7 +46,7 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         let mut engine = Engine::load(&ai).context("cannot initialize Qwen for semantic search")?;
         semantic_route(&mut engine, query, &records)
     })?;
-    show(selected.into_iter(), query);
+    show(selected.into_iter(), query, true);
     Ok(())
 }
 
@@ -120,15 +124,26 @@ fn lexical_score(
     record: &Record,
 ) -> Option<u8> {
     let fields = match &record.assets {
-        Some(assets) => format!(
-            "{} {} {} {} {}",
-            record.id,
-            assets.zh.summary,
-            assets.zh.keywords.join(" "),
-            assets.en.summary,
-            assets.en.keywords.join(" ")
-        )
-        .to_lowercase(),
+        Some(assets) => {
+            let mut text = record.id.clone();
+            for asset in [&assets.zh, &assets.en] {
+                for value in [&asset.summary, &asset.purpose, &asset.effects, &asset.help] {
+                    text.push(' ');
+                    text.push_str(value);
+                }
+                for keyword in &asset.keywords {
+                    text.push(' ');
+                    text.push_str(keyword);
+                }
+                for parameter in &asset.parameters {
+                    for value in [&parameter.name, &parameter.meaning, &parameter.effect] {
+                        text.push(' ');
+                        text.push_str(value);
+                    }
+                }
+            }
+            text.to_lowercase()
+        }
         None => card::search_text(record),
     };
     if contains_term(&fields, query) {
@@ -184,11 +199,33 @@ fn semantic_route<'a>(
         for batch in candidates.chunks(Engine::ROUTE_BATCH) {
             let mut choices = String::new();
             for (label, record) in ('A'..).zip(batch) {
-                let summary = description(record, chinese);
-                let summary: String = summary
-                    .chars()
-                    .take(if chinese { 96 } else { 180 })
-                    .collect();
+                let detail = match &record.assets {
+                    Some(assets) if chinese => &assets.zh,
+                    Some(assets) => &assets.en,
+                    None => {
+                        writeln!(
+                            choices,
+                            "{label}. {}",
+                            serde_json::to_string(&(&record.id, &record.description))?
+                        )?;
+                        continue;
+                    }
+                };
+                let summary: String = format!(
+                    "{}; parameters: {}; effect: {}; purpose: {}",
+                    detail.summary,
+                    detail
+                        .parameters
+                        .iter()
+                        .map(|p| format!("{}: {}", p.name, p.effect))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    detail.effects,
+                    detail.purpose,
+                )
+                .chars()
+                .take(if chinese { 220 } else { 260 })
+                .collect();
                 writeln!(
                     choices,
                     "{label}. {}",
@@ -214,7 +251,7 @@ fn description(record: &Record, chinese: bool) -> &str {
     }
 }
 
-fn show<'a>(records: impl Iterator<Item = &'a Record>, query: &str) {
+fn show<'a>(records: impl Iterator<Item = &'a Record>, query: &str, details: bool) {
     let chinese = query.chars().any(card::is_han);
     let mut records = records.peekable();
     if records.peek().is_none() {
@@ -228,6 +265,15 @@ fn show<'a>(records: impl Iterator<Item = &'a Record>, query: &str) {
             description(record, chinese),
             record.usage
         );
+        if details && let Some(assets) = &record.assets {
+            let asset = if chinese { &assets.zh } else { &assets.en };
+            if !asset.effects.is_empty() {
+                println!("   {}", asset.effects);
+            }
+            for parameter in &asset.parameters {
+                println!("   {}  {}", parameter.name, parameter.meaning);
+            }
+        }
     }
 }
 
@@ -248,8 +294,8 @@ mod tests {
             &mut record,
             BilingualAssets::parse(
                 r#"{
-            "zh":{"summary":"设置 Git 作者和邮箱","keywords":["作者","提交身份"]},
-            "en":{"summary":"Configure the Git commit author and email","keywords":["author","git identity"]}
+            "zh":{"summary":"设置 Git 作者和邮箱","purpose":"修改提交身份","effects":"更新最近的提交","parameters":[{"name":"--author","meaning":"作者信息","effect":"改变提交作者"}],"help":"指定作者信息","keywords":["作者","提交身份"]},
+            "en":{"summary":"Configure the Git commit author and email","purpose":"Edit commit identity","effects":"Updates the latest commit","parameters":[{"name":"--author","meaning":"Author identity","effect":"Changes the commit author"}],"help":"Specify an author","keywords":["author","git identity"]}
         }"#,
             )?,
         );
@@ -258,6 +304,8 @@ mod tests {
             "author 参数",
             "git设置作者",
             "commit author",
+            "改变提交作者",
+            "Changes the commit author",
             "zuozhe",
         ] {
             assert!(

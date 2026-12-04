@@ -153,7 +153,7 @@ fn build(config: &Config) -> Result<()> {
                 engine.insert(Engine::load(&ai).context("cannot initialize Qwen for indexing")?)
             }
         };
-        match model.describe(&record.entrypoint, &source) {
+        match model.describe(&record.entrypoint, &record.usage, &source) {
             Ok(assets) => {
                 card::set_assets(record, assets);
                 generated += 1;

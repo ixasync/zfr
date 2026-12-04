@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const MODEL: &str = "Qwen/Qwen2.5-Coder-1.5B-Instruct";
-const INDEX_VERSION: &str = "2.0";
+const INDEX_VERSION: &str = "2.1";
 
 #[derive(Serialize, Deserialize)]
 pub struct Index {
@@ -55,7 +55,18 @@ pub struct BilingualAssets {
 #[derive(Serialize, Deserialize)]
 pub struct LanguageAsset {
     pub summary: String,
+    pub purpose: String,
+    pub effects: String,
+    pub parameters: Vec<ParameterAsset>,
+    pub help: String,
     pub keywords: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ParameterAsset {
+    pub name: String,
+    pub meaning: String,
+    pub effect: String,
 }
 
 impl BilingualAssets {
@@ -81,6 +92,25 @@ impl BilingualAssets {
                 !asset.summary.is_empty() && asset.summary.chars().count() <= 400,
                 "invalid Qwen tool summary"
             );
+            for detail in [&mut asset.purpose, &mut asset.effects, &mut asset.help] {
+                *detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+                ensure!(
+                    detail.chars().count() <= 600,
+                    "Qwen tool detail is too long"
+                );
+            }
+            if asset.purpose.is_empty() {
+                asset.purpose = asset.summary.clone();
+            }
+            asset.parameters.retain(|parameter| {
+                !parameter.name.trim().is_empty()
+                    && !parameter.meaning.trim().is_empty()
+                    && !parameter.effect.trim().is_empty()
+                    && parameter.name.chars().count() <= 80
+                    && parameter.meaning.chars().count() <= 240
+                    && parameter.effect.chars().count() <= 240
+            });
+            asset.parameters.truncate(32);
             for keyword in &mut asset.keywords {
                 *keyword = keyword
                     .split_whitespace()
@@ -161,10 +191,18 @@ mod tests {
         record.assets = Some(BilingualAssets {
             zh: LanguageAsset {
                 summary: "设置作者".into(),
+                purpose: "修改提交身份".into(),
+                effects: "更新提交记录".into(),
+                parameters: vec![],
+                help: "指定作者名称".into(),
                 keywords: vec!["作者".into()],
             },
             en: LanguageAsset {
                 summary: "Set the author".into(),
+                purpose: "Change commit identity".into(),
+                effects: "Updates a commit".into(),
+                parameters: vec![],
+                help: "Specify an author name".into(),
                 keywords: vec!["author".into()],
             },
         });
