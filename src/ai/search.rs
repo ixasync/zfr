@@ -12,6 +12,8 @@ use super::{
 };
 use crate::{config::Config, types::Tool};
 
+const MIN_COSINE_SIMILARITY: f32 = 0.68;
+
 pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     let query = query.trim();
     ensure!(!query.is_empty(), "enter a search query");
@@ -94,11 +96,11 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
             results.push((score, record));
         }
     }
+    if results.is_empty() {
+        eprintln!("no matching tool available on this platform: {query}");
+        return Ok(());
+    }
     results.sort_by(|(a, x), (b, y)| b.total_cmp(a).then_with(|| x.id.cmp(&y.id)));
-    ensure!(
-        !results.is_empty(),
-        "no matching tool available on this platform: {query}"
-    );
     for (i, (_, tool)) in results.iter().take(5).enumerate() {
         println!(
             "{}. {}  {}\n   {}",
@@ -226,6 +228,10 @@ fn hybrid_score(
     category: &str,
     similarity: Option<f32>,
 ) -> Option<f32> {
+    if similarity.is_some_and(|cosine| cosine < MIN_COSINE_SIMILARITY) {
+        return None;
+    }
+
     // A shared category alone does not describe what the tool should do.
     let specific_terms = units.iter().filter(|unit| unit.as_str() != category);
     let count = specific_terms.clone().count();
@@ -236,26 +242,16 @@ fn hybrid_score(
     let phrase = phrase_score(query, text);
     let keyword = phrase.max(0.75 * coverage);
 
-    // BGE cosine values are ranking signals. Apply an absolute floor even for a single candidate.
-    const SEMANTIC_FLOOR: f32 = 0.80;
-    const SUPPORTED_SEMANTIC_FLOOR: f32 = 0.72;
-    let lexical_match = phrase >= 0.8 || coverage >= 0.6;
-    let semantic_match = similarity.is_some_and(|cosine| {
-        cosine >= SEMANTIC_FLOOR || (cosine >= SUPPORTED_SEMANTIC_FLOOR && coverage >= 0.4)
-    });
-    if !lexical_match && !semantic_match {
-        return None;
-    }
-
     let category_match = if units.iter().any(|unit| unit == category) {
         0.05
     } else {
         0.
     };
-    Some(match similarity {
-        Some(cosine) => 0.7 * cosine + 0.25 * keyword + category_match,
-        None => 0.95 * keyword + category_match,
-    })
+    match similarity {
+        Some(cosine) => Some(0.7 * cosine + 0.25 * keyword + category_match),
+        None if phrase >= 0.8 || coverage >= 0.6 => Some(0.95 * keyword + category_match),
+        None => None,
+    }
 }
 
 #[cfg(test)]
@@ -263,19 +259,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mixed_query_favors_relevant_content_over_a_shared_category() {
+    fn offline_search_favors_relevant_content_over_a_shared_category() {
         let query = "git设置作者";
         let units = query_units(query);
         assert_eq!(units, ["git", "设置", "置作", "作者"]);
-        for similarity in [Some(0.76), None] {
-            assert!(
-                hybrid_score(query, &units, "git/author 设置作者", "git", similarity).is_some()
-            );
-            assert_eq!(
-                hybrid_score(query, &units, "git/encoding 设置编码", "git", similarity),
-                None
-            );
-        }
+        assert!(hybrid_score(query, &units, "git/author 设置作者", "git", None).is_some());
+        assert_eq!(
+            hybrid_score(query, &units, "git/encoding 设置编码", "git", None),
+            None
+        );
         assert!(!contains_term("digital", "git"));
         assert!(contains_term("git设置作者", "git"));
     }
@@ -284,9 +276,9 @@ mod tests {
     fn model_can_match_a_paraphrase_and_reject_unrelated_candidates() {
         let query = "磁盘可用容量还剩多少";
         let units = query_units(query);
-        assert!(hybrid_score(query, &units, "df 检查存储剩余空间", "system", Some(0.84)).is_some());
+        assert!(hybrid_score(query, &units, "df 检查存储剩余空间", "system", Some(0.68)).is_some());
         assert_eq!(
-            hybrid_score(query, &units, "test/showme", "test", Some(0.79)),
+            hybrid_score(query, &units, "test/showme", "test", Some(0.679)),
             None
         );
         assert_eq!(
@@ -296,13 +288,13 @@ mod tests {
     }
 
     #[test]
-    fn partial_keyword_matches_need_semantic_support() {
-        let query = "git set my commit author";
+    fn models_reject_below_threshold_even_with_an_exact_phrase() {
+        let query = "设置作者";
         let units = query_units(query);
-        let text = "git/author configure the author for each commit";
+        let text = "git/author 设置作者";
         let score = |cosine| hybrid_score(query, &units, text, "git", cosine);
-        assert_eq!(score(None), None);
-        assert_eq!(score(Some(0.71)), None);
-        assert!(matches!((score(Some(0.79)), score(Some(0.73))), (Some(a), Some(b)) if a > b));
+        assert_eq!(score(Some(0.679)), None);
+        assert!(score(None).is_some());
+        assert!(matches!((score(Some(0.79)), score(Some(0.68))), (Some(a), Some(b)) if a > b));
     }
 }
