@@ -37,9 +37,11 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         return Ok(());
     }
 
-    let ai = config.root.join("ai");
-    let mut engine = Engine::load(&ai).context("cannot initialize Qwen for semantic search")?;
-    let selected = semantic_route(&mut engine, query, &records)?;
+    let selected = crate::progress::report("Searching tools", "Qwen", || {
+        let ai = config.root.join("ai");
+        let mut engine = Engine::load(&ai).context("cannot initialize Qwen for semantic search")?;
+        semantic_route(&mut engine, query, &records)
+    })?;
     show(selected.into_iter(), query);
     Ok(())
 }
