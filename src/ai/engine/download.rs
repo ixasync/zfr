@@ -4,7 +4,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -58,6 +58,9 @@ fn hub_url(endpoint: &str, source: &str) -> Result<String> {
 pub(super) struct Progress {
     started: bool,
     tty: bool,
+    last_label: String,
+    last_bucket: Option<u64>,
+    last_report: Option<Instant>,
 }
 
 impl Progress {
@@ -69,8 +72,8 @@ impl Progress {
                 eprintln!("Downloading resources for offline search...");
             }
         }
+        let pct = (bytes.min(size) * 100 / size) as usize;
         if self.tty {
-            let pct = (bytes.min(size) * 100 / size) as usize;
             let bars = pct / 5;
             let mut out = io::stderr().lock();
             let _ = write!(
@@ -83,6 +86,20 @@ impl Progress {
                 size as f64 / 1e6
             );
             let _ = out.flush();
+        } else if self.last_label != name
+            || self.last_bucket != Some((pct / 5) as u64)
+            || self
+                .last_report
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+        {
+            eprintln!(
+                "Downloading {name}: {:.1}/{:.1} MB ({pct}%)",
+                bytes as f64 / 1e6,
+                size as f64 / 1e6
+            );
+            self.last_label = name.to_owned();
+            self.last_bucket = Some((pct / 5) as u64);
+            self.last_report = Some(Instant::now());
         }
     }
 }
@@ -241,13 +258,12 @@ fn transfer(
         .spawn()
         .context("could not start curl to download search resources")?;
     progress.show(label, length(part)?, size);
-    if progress.tty {
-        while child.try_wait()?.is_none() {
-            thread::sleep(Duration::from_millis(150));
-            progress.show(label, length(part)?, size);
-        }
+    while child.try_wait()?.is_none() {
+        thread::sleep(Duration::from_millis(150));
+        progress.show(label, length(part)?, size);
     }
     let output = child.wait_with_output()?;
+    progress.show(label, length(part)?, size);
     Ok((
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).trim().to_owned(),

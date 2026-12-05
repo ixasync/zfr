@@ -28,6 +28,7 @@ fn main() -> Result<()> {
     if env::var_os("CARGO_FEATURE_BUNDLED_AI").is_none() {
         return Ok(());
     }
+    eprintln!("Preparing bundled AI resources (model weights: 1.12 GB)...");
     println!("cargo:rerun-if-env-changed=HF_ENDPOINT");
     let platform = format!(
         "{}-{}",
@@ -44,7 +45,9 @@ fn main() -> Result<()> {
         .create(true)
         .truncate(false)
         .open(dir.join("assets.lock"))?;
+    eprintln!("Waiting for AI asset cache lock...");
     lock.lock()?;
+    eprintln!("Checking AI assets in {}", dir.display());
 
     let manifest = Manifest::read()?;
     let mut progress = download::Progress::default();
@@ -77,6 +80,7 @@ fn link_mkl() -> Result<()> {
         return Ok(());
     }
 
+    eprintln!("Locating static MKL libraries for {target_os}-x86_64...");
     println!("cargo:rerun-if-env-changed=MKLROOT");
     let config = "mkl-static-lp64-iomp".parse()?;
     if let Ok(library) = intel_mkl_tool::Library::new(config) {
@@ -93,6 +97,7 @@ fn link_mkl() -> Result<()> {
             "2020.1-3038006115"
         }
     );
+    eprintln!("Fetching static MKL libraries if needed...");
     ocipkg::link_package(&image)
         .with_context(|| format!("cannot obtain and link MKL for {target_os}-x86_64"))
 }

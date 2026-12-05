@@ -35,7 +35,7 @@ try {
         $buildRoot = Join-Path $workDir 'build'
         Push-Location -LiteralPath $PSScriptRoot
         try {
-            & cargo install --debug --locked --no-track --path . --root $buildRoot --bin zfr --features bundled-ai,mkl
+            & cargo install -vv --debug --locked --no-track --path . --root $buildRoot --bin zfr --features bundled-ai,mkl
             if ($LASTEXITCODE -ne 0) { throw 'MKL development build failed; the existing zfr installation was not replaced.' }
             [IO.File]::Move((Join-Path $buildRoot 'bin\zfr.exe'), $stage)
         } finally {
