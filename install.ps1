@@ -1,4 +1,4 @@
-# In a checkout, install a local debug build with bundled AI: .\install.ps1 --dev
+# In a checkout, install a local debug build with bundled AI and MKL: .\install.ps1 --dev
 $ErrorActionPreference = 'Stop'
 $binary = $null
 $dev = $false
@@ -30,11 +30,13 @@ try {
         [IO.Directory]::CreateDirectory((Join-Path $fresh $name)) | Out-Null
     }
     if ($dev) {
+        $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+        if ($machine -ne 'AMD64') { throw "Development builds require x86_64 Windows for MKL; detected $machine" }
         $buildRoot = Join-Path $workDir 'build'
         Push-Location -LiteralPath $PSScriptRoot
         try {
-            & cargo install --debug --locked --no-track --path . --root $buildRoot --bin zfr --features bundled-ai
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & cargo install --debug --locked --no-track --path . --root $buildRoot --bin zfr --features bundled-ai,mkl
+            if ($LASTEXITCODE -ne 0) { throw 'MKL development build failed; the existing zfr installation was not replaced.' }
             [IO.File]::Move((Join-Path $buildRoot 'bin\zfr.exe'), $stage)
         } finally {
             Pop-Location

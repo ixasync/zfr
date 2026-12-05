@@ -17,7 +17,13 @@ use tokenizers::Tokenizer;
 
 use super::store::{BilingualAssets, LanguageAsset};
 
-#[cfg(feature = "mkl")]
+#[cfg(any(
+    feature = "mkl",
+    all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    )
+))]
 unsafe extern "C" {
     fn MKL_Set_Num_Threads(threads: std::ffi::c_int);
 }
@@ -325,7 +331,13 @@ pub(super) fn configure_threads(ai: &Path) -> Result<AiSettings> {
                 Err(error) => return Err(format!("cannot read {}: {error}", settings.display())),
             };
             let threads = configured.min(maximum);
-            #[cfg(feature = "mkl")]
+            #[cfg(any(
+                feature = "mkl",
+                all(
+                    target_arch = "x86_64",
+                    any(target_os = "windows", target_os = "linux")
+                )
+            ))]
             {
                 let mkl_threads = std::ffi::c_int::try_from(threads).unwrap_or(i32::MAX);
                 // SAFETY: Called once before model loading, with a positive thread count.
