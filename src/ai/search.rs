@@ -1,4 +1,7 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 
@@ -27,32 +30,38 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     }
 
     let records = load_records(config, tools)?;
-    ensure!(
-        !records.is_empty(),
-        "no tools are available on this platform"
-    );
-    let matches = lexical_matches(&normalized, &records);
-    if !matches.is_empty() {
-        show(
-            matches.into_iter().take(5).map(|(_, record)| record),
-            query,
-            false,
-        );
+    if records.is_empty() {
+        show(std::iter::empty(), query, false);
         return Ok(());
     }
-
     let selected = crate::progress::report(
         "Searching tools",
         crate::progress::Activity::Thinking,
         || {
-            let ai = config.root.join("ai");
-            let mut engine =
-                Engine::load(&ai).context("cannot initialize Qwen for semantic search")?;
-            semantic_route(&mut engine, query, &records)
+            select_with_route(&normalized, &records, |candidates| {
+                let ai = config.root.join("ai");
+                let mut engine =
+                    Engine::load(&ai).context("cannot initialize Qwen for semantic search")?;
+                semantic_route(&mut engine, query, candidates)
+            })
         },
     )?;
     show(selected.into_iter(), query, true);
     Ok(())
+}
+
+fn select_with_route<'a>(
+    query: &str,
+    records: &'a [Record],
+    route: impl FnOnce(&[&'a Record]) -> Result<Option<&'a Record>>,
+) -> Result<Option<&'a Record>> {
+    let mut candidates: Vec<&Record> = lexical_matches(query, records)
+        .into_iter()
+        .map(|(_, record)| record)
+        .collect();
+    let mut seen: HashSet<&str> = candidates.iter().map(|record| record.id.as_str()).collect();
+    candidates.extend(records.iter().filter(|record| seen.insert(&record.id)));
+    route(&candidates)
 }
 
 fn load_records(config: &Config, tools: &[Tool]) -> Result<Vec<Record>> {
@@ -205,13 +214,13 @@ fn contains_term(text: &str, term: &str) -> bool {
 fn semantic_route<'a>(
     engine: &mut Engine,
     query: &str,
-    records: &'a [Record],
+    records: &[&'a Record],
 ) -> Result<Option<&'a Record>> {
     use std::fmt::Write;
 
     let chinese = query.chars().any(card::is_han);
     let query: String = query.chars().take(256).collect();
-    let mut candidates: Vec<_> = records.iter().collect();
+    let mut candidates = records.to_vec();
     loop {
         let mut winners = Vec::new();
         for batch in candidates.chunks(Engine::ROUTE_BATCH) {
@@ -273,7 +282,9 @@ fn show<'a>(records: impl Iterator<Item = &'a Record>, query: &str, details: boo
     let chinese = query.chars().any(card::is_han);
     let mut records = records.peekable();
     if records.peek().is_none() {
-        eprintln!("no matching tool available on this platform: {query}");
+        println!(
+            "No matching tool available on this platform for: {query}\nRun `zfr list` to browse available commands."
+        );
     }
     for (index, record) in records.enumerate() {
         println!(
@@ -342,6 +353,35 @@ mod tests {
             lexical_matches("提交身份", std::slice::from_ref(&record))[0].0,
             4
         );
+        Ok(())
+    }
+
+    #[test]
+    fn description_hit_requires_route_acceptance() -> Result<()> {
+        let tool = Tool {
+            category: "git".into(),
+            action: "author".into(),
+            entrypoint: None,
+        };
+        let mut record = card::extract(&tool, "git/author/run.py".into(), String::new(), b"");
+        record.description = "Change the Git commit author".into();
+        assert!(
+            !lexical_matches(
+                "change the git commit author",
+                std::slice::from_ref(&record)
+            )
+            .is_empty()
+        );
+        let selected = select_with_route(
+            "change the git commit author",
+            std::slice::from_ref(&record),
+            |candidates| {
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].id, record.id);
+                Ok(None)
+            },
+        )?;
+        assert!(selected.is_none());
         Ok(())
     }
 }
