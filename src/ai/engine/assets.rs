@@ -24,9 +24,7 @@ pub(super) fn acquire(ai: &Path) -> Result<(Vec<u8>, PathBuf)> {
         if fs::metadata(&path).is_ok_and(|metadata| metadata.len() == weights.len() as u64) {
             return Ok((tokenizer.to_vec(), path));
         }
-        eprintln!(
-            "Extracting bundled AI model (first use)...",
-        );
+        eprintln!("Extracting bundled AI model (first use)...",);
         let mut staged = NamedTempFile::new_in(&dir)?;
         staged.write_all(weights)?;
         staged.as_file().sync_all()?;

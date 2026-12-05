@@ -48,7 +48,9 @@ impl Engine {
         let end_of_text = tokenizer
             .token_to_id("<|endoftext|>")
             .context("missing Qwen end-of-text token")?;
-        llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default().with_logs_enabled(false));
+        llama_cpp_2::send_logs_to_tracing(
+            llama_cpp_2::LogOptions::default().with_logs_enabled(false),
+        );
         let backend = LlamaBackend::init().context("cannot initialize llama.cpp")?;
         let model = LlamaModel::load_from_file(
             &backend,
@@ -154,7 +156,6 @@ impl Engine {
         prompt.extend(self.encode("\n<|im_end|>\n<|im_start|>assistant\n{")?);
         Ok(prompt)
     }
-
 
     pub const ROUTE_BATCH: usize = 12;
 
