@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use platform::Manifest;
 use tempfile::NamedTempFile;
 
@@ -89,15 +89,61 @@ fn link_mkl() -> Result<()> {
             .context("cannot link the installed MKL libraries");
     }
 
-    let image = format!(
-        "ghcr.io/rust-math/rust-mkl/{target_os}/mkl-static-lp64-iomp:{}",
-        if target_os == "windows" {
-            "2022.0-3038006115"
-        } else {
-            "2020.1-3038006115"
+    println!("cargo:rerun-if-env-changed=GHCR_MIRROR");
+    let tag = if target_os == "windows" {
+        "2022.0-3038006115"
+    } else {
+        "2020.1-3038006115"
+    };
+    let mut registries = Vec::new();
+    if let Some(value) = env::var_os("GHCR_MIRROR") {
+        let value = value
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("GHCR_MIRROR must be valid UTF-8"))?;
+        registries.push(mirror_registry(&value)?);
+    }
+    for registry in ["ghcr.nju.edu.cn", "ghcr.io"] {
+        if !registries.iter().any(|existing| existing == registry) {
+            registries.push(registry.to_owned());
         }
+    }
+    let mut errors = Vec::new();
+    for registry in registries {
+        let image = format!("{registry}/rust-math/rust-mkl/{target_os}/mkl-static-lp64-iomp:{tag}");
+        eprintln!("Trying MKL package from {registry}...");
+        match ocipkg::link_package(&image) {
+            Ok(()) => return Ok(()),
+            Err(error) => errors.push(format!("{registry}: {error:#}")),
+        }
+    }
+    anyhow::bail!(
+        "cannot obtain and link MKL for {target_os}-x86_64: {}",
+        errors.join("; ")
+    )
+}
+
+fn mirror_registry(value: &str) -> Result<String> {
+    let value = value.trim();
+    ensure!(!value.is_empty(), "GHCR_MIRROR cannot be empty");
+    let address = if value.contains("://") {
+        value.to_owned()
+    } else {
+        format!("https://{value}")
+    };
+    let url = url::Url::parse(&address).context("invalid GHCR_MIRROR address")?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && matches!(url.path(), "" | "/")
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "GHCR_MIRROR must be an HTTPS registry host"
     );
-    eprintln!("Fetching static MKL libraries if needed...");
-    ocipkg::link_package(&image)
-        .with_context(|| format!("cannot obtain and link MKL for {target_os}-x86_64"))
+    let host = url.host_str().context("GHCR_MIRROR has no host")?;
+    Ok(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
 }
