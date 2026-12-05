@@ -176,6 +176,25 @@ impl Engine {
         Ok(best.1)
     }
 
+    pub fn supports(&mut self, query: &str, description: &str) -> Result<bool> {
+        let query = escape_chat(query);
+        let description = escape_chat(description);
+        let prompt = self.encode(&format!(
+            "<|im_start|>system\n{}<|im_end|>\n<|im_start|>user\nRequest: {query}\nTool: {description}\nDecision:<|im_end|>\n<|im_start|>assistant\n",
+            prompts::verify_system()
+        ))?;
+        let mut context = self.new_context(prompt.len() + 1)?;
+        let started = Instant::now();
+        self.forward(&mut context, &prompt, 0)?;
+        let logits = context.get_logits();
+        let yes = self.label_score('Y', &logits)?;
+        let no = self.label_score('N', &logits)?;
+        crate::progress::begin_generation();
+        crate::progress::record_model_tokens(1, started.elapsed());
+        // Require a clear affirmative; uncertain decisions must not recommend a tool.
+        Ok(yes > no + 1.5)
+    }
+
     fn label_score(&self, label: char, logits: &[f32]) -> Result<f32> {
         let token = self
             .tokenizer

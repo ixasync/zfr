@@ -28,6 +28,10 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
         rules::show(&builder::read_card(config, tool, entry)?);
         return Ok(());
     }
+    if is_non_action_query(&normalized) {
+        show(std::iter::empty(), query, false);
+        return Ok(());
+    }
 
     let records = load_records(config, tools)?;
     if records.is_empty() {
@@ -48,6 +52,14 @@ pub fn recommend(config: &Config, tools: &[Tool], query: &str) -> Result<()> {
     )?;
     show(selected.into_iter(), query, true);
     Ok(())
+}
+
+fn is_non_action_query(query: &str) -> bool {
+    let query = query.trim_matches(|ch: char| !ch.is_alphanumeric()).trim();
+    matches!(
+        query,
+        "你好" | "您好" | "我是谁" | "测试" | "hello" | "hi" | "who am i" | "test"
+    )
 }
 
 fn select_with_route<'a>(
@@ -226,37 +238,10 @@ fn semantic_route<'a>(
         for batch in candidates.chunks(Engine::ROUTE_BATCH) {
             let mut choices = String::new();
             for (label, record) in ('A'..).zip(batch) {
-                let detail = match &record.assets {
-                    Some(assets) if chinese => &assets.zh,
-                    Some(assets) => &assets.en,
-                    None => {
-                        writeln!(
-                            choices,
-                            "{label}. {}",
-                            serde_json::to_string(&(&record.id, &record.description))?
-                        )?;
-                        continue;
-                    }
-                };
-                let summary: String = format!(
-                    "{}; parameters: {}; effect: {}; purpose: {}",
-                    detail.summary,
-                    detail
-                        .parameters
-                        .iter()
-                        .map(|p| format!("{}: {}", p.name, p.effect))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    detail.effects,
-                    detail.purpose,
-                )
-                .chars()
-                .take(if chinese { 220 } else { 260 })
-                .collect();
                 writeln!(
                     choices,
                     "{label}. {}",
-                    serde_json::to_string(&(&record.id, summary))?
+                    serde_json::to_string(&(&record.id, route_detail(record, chinese)))?
                 )?;
             }
             if let Some(index) = engine.route(&query, &choices, batch.len())? {
@@ -264,10 +249,38 @@ fn semantic_route<'a>(
             }
         }
         if winners.len() <= 1 || candidates.len() <= Engine::ROUTE_BATCH {
-            return Ok(winners.first().copied());
+            let Some(selected) = winners.first().copied() else {
+                return Ok(None);
+            };
+            return Ok(engine
+                .supports(&query, &route_detail(selected, chinese))?
+                .then_some(selected));
         }
         candidates = winners;
     }
+}
+
+fn route_detail(record: &Record, chinese: bool) -> String {
+    let detail = match &record.assets {
+        Some(assets) if chinese => &assets.zh,
+        Some(assets) => &assets.en,
+        None => return record.description.clone(),
+    };
+    format!(
+        "{}; parameters: {}; effect: {}; purpose: {}",
+        detail.summary,
+        detail
+            .parameters
+            .iter()
+            .map(|parameter| format!("{}: {}", parameter.name, parameter.effect))
+            .collect::<Vec<_>>()
+            .join(", "),
+        detail.effects,
+        detail.purpose,
+    )
+    .chars()
+    .take(if chinese { 220 } else { 260 })
+    .collect()
 }
 
 fn description(record: &Record, chinese: bool) -> &str {
