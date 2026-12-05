@@ -117,14 +117,11 @@ pub fn update(config: &Config) -> Result<(), String> {
     let git = create_git_wrap(config.force_embedded_git()?, settings.auth);
     let workspace = config.workspace();
     crate::progress::report(
-        "Updating workspace",
+        "Fetching workspace updates",
         crate::progress::Activity::Running,
-        || {
-            let branch = git.current_branch(&workspace)?;
-            git.update_branch(&workspace, &branch)
-        },
+        || git.fetch_workspace(&workspace),
     )
-    .map_err(|error| format!("workspace update failed: {error:#}"))?;
+    .map_err(|error| format!("workspace fetch failed: {error:#}"))?;
 
     for url in externals {
         crate::progress::report(

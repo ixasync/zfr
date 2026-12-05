@@ -42,7 +42,7 @@ enum Commands {
     },
     /// Update the workspace and push its local commits
     Publish,
-    /// Sync repositories and rebuild the local search index
+    /// Fetch repositories and rebuild the local search index without changing workspace files
     Update {
         #[command(subcommand)]
         target: Option<UpdateTarget>,
@@ -291,8 +291,7 @@ fn show_platforms(config: &Config) -> Result<(), String> {
             } else {
                 ("Unavailable", "\x1b[33m")
             };
-            let description = workspace::description(config, &row.tool);
-            (row.tool.command(), status, ansi, platforms, description)
+            (row.tool.command(), status, ansi, platforms)
         })
         .collect();
     let command_width = rows
@@ -302,28 +301,18 @@ fn show_platforms(config: &Config) -> Result<(), String> {
         .unwrap_or(0)
         .max("COMMAND".len());
     let status_width = "Unavailable".len();
-    let platform_width = rows
-        .iter()
-        .map(|row| row.3.len())
-        .max()
-        .unwrap_or(0)
-        .max("PLATFORMS".len());
     println!(
-        "{:<command_width$}  {:<status_width$}  {:<platform_width$}  DESCRIPTION",
-        "COMMAND", "STATUS", "PLATFORMS"
+        "{:<command_width$}  {:<status_width$}  PLATFORMS",
+        "COMMAND", "STATUS"
     );
-    for (command, status, ansi, platforms, description) in rows {
+    for (command, status, ansi, platforms) in rows {
         let status = format!("{status:<status_width$}");
         let status = if color {
             format!("{ansi}{status}\x1b[0m")
         } else {
             status
         };
-        print!("{command:<command_width$}  {status}  {platforms:<platform_width$}");
-        if !description.is_empty() {
-            print!("  {description}");
-        }
-        println!();
+        println!("{command:<command_width$}  {status}  {platforms}");
     }
     Ok(())
 }
