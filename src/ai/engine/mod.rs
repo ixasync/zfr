@@ -27,12 +27,25 @@ pub struct Engine {
     model: ModelWeights,
     end: u32,
     end_of_text: u32,
+    max_tokens: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct AiSettings {
+    max_tokens: usize,
 }
 
 impl Engine {
     pub fn load(ai: &Path) -> Result<Self> {
-        crate::progress::model_loading();
-        configure_threads(ai)?;
+        let blas = if candle_core::utils::has_mkl() {
+            "MKL"
+        } else if candle_core::utils::has_accelerate() {
+            "Accelerate"
+        } else {
+            anyhow::bail!("AI inference requires a BLAS backend (MKL or Accelerate)")
+        };
+        let settings = configure_threads(ai)?;
+        crate::progress::model_loading(blas, quantized_simd(), settings.max_tokens);
         let (tokenizer, weights) = assets::acquire(ai)?;
         let tokenizer = Tokenizer::from_bytes(tokenizer).map_err(anyhow::Error::msg)?;
         let end = tokenizer
@@ -49,6 +62,7 @@ impl Engine {
             model,
             end,
             end_of_text,
+            max_tokens: settings.max_tokens,
         })
     }
 
@@ -171,7 +185,7 @@ impl Engine {
             .model
             .context_length()
             .saturating_sub(prompt.len())
-            .min(768);
+            .min(self.max_tokens);
         ensure!(
             max_new_tokens > 0,
             "prompt exceeds the model context length"
@@ -219,6 +233,9 @@ impl Engine {
                     return Ok(json[..parser.byte_offset()].to_owned());
                 }
             }
+            if step + 1 == max_new_tokens {
+                break;
+            }
             let started = Instant::now();
             logits = self.forward(&[token], prompt.len() + step)?;
             crate::progress::record_model_tokens(1, started.elapsed());
@@ -235,10 +252,7 @@ impl Engine {
     }
 
     fn forward(&mut self, tokens: &[u32], offset: usize) -> Result<Vec<f32>> {
-        #[cfg(target_os = "macos")]
-        const PREFILL_CHUNK: usize = 64;
-        #[cfg(not(target_os = "macos"))]
-        const PREFILL_CHUNK: usize = 1;
+        const PREFILL_CHUNK: usize = 512;
         if offset == 0 {
             self.model.clear_kv_cache();
             crate::progress::begin_prefill(tokens.len());
@@ -262,36 +276,52 @@ impl Engine {
     }
 }
 
-pub(super) fn configure_threads(ai: &Path) -> Result<()> {
-    static CONFIGURED: OnceLock<Result<(), String>> = OnceLock::new();
+#[cfg(target_arch = "x86_64")]
+fn quantized_simd() -> &'static str {
+    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+        "AVX2+FMA enabled"
+    } else {
+        "scalar fallback"
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn quantized_simd() -> &'static str {
+    if cfg!(target_feature = "neon") {
+        "NEON enabled"
+    } else {
+        "scalar fallback"
+    }
+}
+
+pub(super) fn configure_threads(ai: &Path) -> Result<AiSettings> {
+    static CONFIGURED: OnceLock<Result<AiSettings, String>> = OnceLock::new();
     CONFIGURED
         .get_or_init(|| {
             let maximum = num_cpus::get_physical().max(1).min(num_cpus::get().max(1));
             let settings = ai.join("settings.toml");
-            let configured = match std::fs::read_to_string(&settings) {
+            let (configured, max_tokens) = match std::fs::read_to_string(&settings) {
                 Ok(text) => {
                     let table: toml::Table = toml::from_str(&text)
                         .map_err(|error| format!("invalid {}: {error}", settings.display()))?;
-                    let threads = table
-                        .get("threads")
-                        .and_then(toml::Value::as_integer)
-                        .ok_or_else(|| {
-                            format!(
-                                "{} must contain a positive threads integer",
-                                settings.display()
-                            )
-                        })?;
-                    usize::try_from(threads)
-                        .ok()
-                        .filter(|threads| *threads > 0)
-                        .ok_or_else(|| {
-                            format!(
-                                "{} must contain a positive threads integer",
-                                settings.display()
-                            )
-                        })?
+                    let positive = |key: &str, default: usize| -> Result<usize, String> {
+                        match table.get(key) {
+                            None => Ok(default),
+                            Some(value) => value
+                                .as_integer()
+                                .and_then(|number| usize::try_from(number).ok())
+                                .filter(|number| *number > 0)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "{} must contain a positive {key} integer",
+                                        settings.display()
+                                    )
+                                }),
+                        }
+                    };
+                    (positive("threads", maximum)?, positive("max_tokens", 15)?)
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => maximum,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (maximum, 15),
                 Err(error) => return Err(format!("cannot read {}: {error}", settings.display())),
             };
             let threads = configured.min(maximum);
@@ -304,10 +334,11 @@ pub(super) fn configure_threads(ai: &Path) -> Result<()> {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build_global()
-                .map_err(|error| format!("cannot configure AI threads: {error}"))
+                .map_err(|error| format!("cannot configure AI threads: {error}"))?;
+            Ok(AiSettings { max_tokens })
         })
         .as_ref()
-        .map(|_| ())
+        .copied()
         .map_err(|error| anyhow::anyhow!("{error}"))
 }
 

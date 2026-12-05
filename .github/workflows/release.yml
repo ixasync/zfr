@@ -15,13 +15,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, platform: linux-x86_64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64, rustflags: '-C target-cpu=x86-64' }
+          - { target: x86_64-unknown-linux-gnu, platform: linux-x86_64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64, rustflags: '-C target-cpu=x86-64', features: 'bundled-ai,mkl' }
           - { target: x86_64-unknown-linux-gnu, platform: linux-x86_64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-x86_64-avx2, rustflags: '-C target-cpu=x86-64 -C target-feature=+avx2,+fma', features: 'bundled-ai,mkl' }
           - { target: aarch64-unknown-linux-gnu, platform: linux-aarch64, runner: ubuntu-24.04, tool: cross, asset: zfr-linux-arm64, rustflags: '-C target-cpu=generic -C target-feature=+neon' }
           - { target: x86_64-apple-darwin, platform: macos-x86_64, runner: macos-15-intel, tool: cargo, asset: zfr-macos-x86_64, rustflags: '-C target-cpu=x86-64', features: 'bundled-ai,accelerate' }
           - { target: x86_64-apple-darwin, platform: macos-x86_64, runner: macos-15-intel, tool: cargo, asset: zfr-macos-x86_64-avx2, rustflags: '-C target-cpu=x86-64 -C target-feature=+avx2,+fma', features: 'bundled-ai,accelerate' }
           - { target: aarch64-apple-darwin, platform: macos-aarch64, runner: macos-15, tool: cargo, asset: zfr-macos-arm64, rustflags: '-C target-cpu=generic -C target-feature=+neon', features: 'bundled-ai,accelerate' }
-          - { target: x86_64-pc-windows-msvc, platform: windows-x86_64, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64, rustflags: '-C target-cpu=x86-64' }
+          - { target: x86_64-pc-windows-msvc, platform: windows-x86_64, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64, rustflags: '-C target-cpu=x86-64', features: 'bundled-ai,mkl' }
           - { target: x86_64-pc-windows-msvc, platform: windows-x86_64, runner: windows-2022, tool: cargo, asset: zfr-windows-x86_64-avx2, rustflags: '-C target-cpu=x86-64 -C target-feature=+avx2,+fma', features: 'bundled-ai,mkl' }
           - { target: aarch64-pc-windows-msvc, platform: windows-aarch64, runner: windows-11-arm, tool: cargo, asset: zfr-windows-arm64, rustflags: '-C target-cpu=generic -C target-feature=+neon' }
     steps:

@@ -11,8 +11,12 @@ static PREFILL_DONE: AtomicU64 = AtomicU64::new(0);
 static PREFILL_TOTAL: AtomicU64 = AtomicU64::new(0);
 static PREFILL_NANOS: AtomicU64 = AtomicU64::new(0);
 
-pub fn model_loading() {
+pub fn model_loading(blas: &str, quantized_simd: &str, max_tokens: usize) {
     MODEL_PHASE.store(1, Ordering::Relaxed);
+    let _ = writeln!(
+        io::stderr(),
+        "Model compute: BLAS={blas}; quantized SIMD={quantized_simd}; max_tokens={max_tokens}"
+    );
 }
 
 pub fn begin_prefill(tokens: usize) {
