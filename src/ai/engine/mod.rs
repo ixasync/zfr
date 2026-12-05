@@ -235,17 +235,21 @@ impl Engine {
     }
 
     fn forward(&mut self, tokens: &[u32], offset: usize) -> Result<Vec<f32>> {
+        #[cfg(target_os = "macos")]
+        const PREFILL_CHUNK: usize = 64;
+        #[cfg(not(target_os = "macos"))]
         const PREFILL_CHUNK: usize = 1;
         if offset == 0 {
             self.model.clear_kv_cache();
             crate::progress::begin_prefill(tokens.len());
         }
+        let input = Tensor::new(tokens, &Device::Cpu)?.unsqueeze(0)?;
         let mut last = None;
         let mut position = offset;
         for chunk in tokens.chunks(PREFILL_CHUNK) {
-            let input = Tensor::new(chunk, &Device::Cpu)?.unsqueeze(0)?;
+            let chunk_input = input.narrow(1, position - offset, chunk.len())?;
             let started = Instant::now();
-            last = Some(self.model.forward(&input, position)?);
+            last = Some(self.model.forward(&chunk_input, position)?);
             if offset == 0 {
                 crate::progress::record_prefill_chunk(chunk.len(), started.elapsed());
             }
