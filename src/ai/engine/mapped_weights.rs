@@ -148,10 +148,20 @@ pub(super) fn mapped_tensor(
 
     macro_rules! mapped {
         ($type:ty) => {{
-            if size_of::<$type>() != dtype.type_size()
-                || (data.as_ptr() as usize) % align_of::<$type>() != 0
-            {
-                QStorage::from_data(Cow::Borrowed(data), device, dtype)?
+            if size_of::<$type>() != dtype.type_size() {
+                candle_core::bail!("tensor {name} has an invalid type size")
+            }
+            if (data.as_ptr() as usize) % align_of::<$type>() != 0 {
+                // Candle's from_data also requires an aligned input pointer. Copy the
+                // unaligned bytes into typed storage before passing them to Candle.
+                let mut blocks = vec![<$type as GgmlType>::zeros(); byte_len / size_of::<$type>()];
+                // SAFETY: these GGML block types contain only numeric fields, so every
+                // bit pattern is valid. The destination has exactly byte_len bytes.
+                unsafe {
+                    std::slice::from_raw_parts_mut(blocks.as_mut_ptr().cast::<u8>(), byte_len)
+                }
+                .copy_from_slice(data);
+                QStorage::Cpu(Box::new(blocks))
             } else {
                 QStorage::Cpu(Box::new(MappedBlocks::<$type> {
                     bytes: Arc::clone(bytes),
