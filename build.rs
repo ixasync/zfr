@@ -16,6 +16,7 @@ use platform::Manifest;
 use tempfile::NamedTempFile;
 
 fn main() -> Result<()> {
+    link_mkl()?;
     for path in [
         "resources/ai-manifest.json",
         "resources/QWEN-LICENSE",
@@ -67,4 +68,31 @@ fn main() -> Result<()> {
         staged.persist(notice_path)?;
     }
     Ok(())
+}
+
+fn link_mkl() -> Result<()> {
+    let target_os = env::var("CARGO_CFG_TARGET_OS")?;
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH")?;
+    if target_arch != "x86_64" || !matches!(target_os.as_str(), "windows" | "linux") {
+        return Ok(());
+    }
+
+    println!("cargo:rerun-if-env-changed=MKLROOT");
+    let config = "mkl-static-lp64-iomp".parse()?;
+    if let Ok(library) = intel_mkl_tool::Library::new(config) {
+        return library
+            .print_cargo_metadata()
+            .context("cannot link the installed MKL libraries");
+    }
+
+    let image = format!(
+        "ghcr.io/rust-math/rust-mkl/{target_os}/mkl-static-lp64-iomp:{}",
+        if target_os == "windows" {
+            "2022.0-3038006115"
+        } else {
+            "2020.1-3038006115"
+        }
+    );
+    ocipkg::link_package(&image)
+        .with_context(|| format!("cannot obtain and link MKL for {target_os}-x86_64"))
 }

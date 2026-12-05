@@ -10,6 +10,8 @@ accelerate = ["candle-core/accelerate"]
 
 [build-dependencies]
 anyhow = "1.0"
+intel-mkl-tool = "0.8.1"
+ocipkg = "0.2.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
