@@ -78,7 +78,7 @@ pub fn run() -> Result<(), String> {
         return initialize_after_display();
     }
 
-    let config = Config::ensure()?;
+    let config = prepare_config()?;
     if matches!(
         &cli.command,
         Some(Commands::Update {
@@ -243,7 +243,20 @@ fn hyphenated_tool<'a>(tools: &'a [Tool], name: &str) -> Result<Option<&'a Tool>
 
 fn initialize_after_display() -> Result<(), String> {
     io::stdout().flush().map_err(|error| error.to_string())?;
-    setup::ensure_workspace(&Config::ensure()?, false, false)
+    setup::ensure_workspace(&prepare_config()?, false, false)
+}
+
+fn prepare_config() -> Result<Config, String> {
+    let root = Config::root_path()?;
+    if root.join("config.toml").exists() {
+        Config::ensure()
+    } else {
+        crate::progress::report(
+            "Preparing zfr workspace",
+            crate::progress::Activity::Running,
+            Config::ensure,
+        )
+    }
 }
 
 fn show(config: &Config, tools: &[&Tool]) {
