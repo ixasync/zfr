@@ -102,7 +102,12 @@ fn link_mkl() -> Result<()> {
             .map_err(|_| anyhow::anyhow!("GHCR_MIRROR must be valid UTF-8"))?;
         registries.push(mirror_registry(&value)?);
     }
-    for registry in ["ghcr.nju.edu.cn", "ghcr.io"] {
+    let fallbacks = if registries.is_empty() {
+        ["ghcr.io", "ghcr.nju.edu.cn"]
+    } else {
+        ["ghcr.nju.edu.cn", "ghcr.io"]
+    };
+    for registry in fallbacks {
         if !registries.iter().any(|existing| existing == registry) {
             registries.push(registry.to_owned());
         }
