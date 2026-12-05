@@ -1,35 +1,41 @@
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
-#[cfg(not(feature = "bundled-ai"))]
-use memmap2::Mmap;
+use anyhow::{Context, Result};
 
-pub(super) enum WeightData {
-    #[cfg(feature = "bundled-ai")]
-    Embedded(&'static [u8]),
-    #[cfg(not(feature = "bundled-ai"))]
-    Mapped(Mmap),
-}
-
-impl AsRef<[u8]> for WeightData {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            #[cfg(feature = "bundled-ai")]
-            Self::Embedded(bytes) => bytes,
-            #[cfg(not(feature = "bundled-ai"))]
-            Self::Mapped(map) => map,
-        }
-    }
-}
-
-pub(super) fn acquire(ai: &Path) -> Result<(Vec<u8>, Arc<WeightData>)> {
+pub(super) fn acquire(ai: &Path) -> Result<(Vec<u8>, PathBuf)> {
     #[cfg(feature = "bundled-ai")]
     {
-        let _ = ai;
+        use std::fs::{self, File};
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+
         let tokenizer = include_bytes!(env!("ZFR_AI_TOKENIZER"));
         let weights = include_bytes!(env!("ZFR_AI_WEIGHTS"));
-        Ok((tokenizer.to_vec(), Arc::new(WeightData::Embedded(weights))))
+        let dir = ai.join("models/qwen2.5-coder-1.5b-instruct");
+        fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(ai.join("assets.lock"))?;
+        lock.lock()?;
+        let path = dir.join("qwen2.5-coder-1.5b-instruct-q4_k_m.gguf");
+        if fs::metadata(&path).is_ok_and(|metadata| metadata.len() == weights.len() as u64) {
+            return Ok((tokenizer.to_vec(), path));
+        }
+        eprintln!(
+            "Extracting bundled AI model to {} (first use)...",
+            path.display()
+        );
+        let mut staged = NamedTempFile::new_in(&dir)?;
+        staged.write_all(weights)?;
+        staged.as_file().sync_all()?;
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        staged.persist(&path)?;
+        Ok((tokenizer.to_vec(), path))
     }
     #[cfg(not(feature = "bundled-ai"))]
     {
@@ -56,9 +62,6 @@ pub(super) fn acquire(ai: &Path) -> Result<(Vec<u8>, Arc<WeightData>)> {
         let weights = manifest
             .weights
             .acquire(&dir, adjacent.as_deref(), &mut progress)?;
-        let file = File::open(weights)?;
-        // SAFETY: zfr publishes verified weights atomically and never modifies a mapped file.
-        let mapped = unsafe { Mmap::map(&file)? };
-        Ok((fs::read(tokenizer)?, Arc::new(WeightData::Mapped(mapped))))
+        Ok((fs::read(tokenizer)?, weights))
     }
 }

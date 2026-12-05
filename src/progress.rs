@@ -11,11 +11,11 @@ static PREFILL_DONE: AtomicU64 = AtomicU64::new(0);
 static PREFILL_TOTAL: AtomicU64 = AtomicU64::new(0);
 static PREFILL_NANOS: AtomicU64 = AtomicU64::new(0);
 
-pub fn model_loading(blas: &str, quantized_simd: &str, max_tokens: usize) {
+pub fn model_loading(max_tokens: usize) {
     MODEL_PHASE.store(1, Ordering::Relaxed);
     let _ = writeln!(
         io::stderr(),
-        "Model compute: BLAS={blas}; quantized SIMD={quantized_simd}; max_tokens={max_tokens}"
+        "Model compute: backend=llama.cpp CPU; max_tokens={max_tokens}"
     );
 }
 
