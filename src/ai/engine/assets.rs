@@ -1,21 +1,35 @@
-use std::io::{Read, Seek};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::Result;
+#[cfg(not(feature = "bundled-ai"))]
+use memmap2::Mmap;
 
-pub(super) trait ModelReader: Read + Seek {}
-impl<T: Read + Seek> ModelReader for T {}
+pub(super) enum WeightData {
+    #[cfg(feature = "bundled-ai")]
+    Embedded(&'static [u8]),
+    #[cfg(not(feature = "bundled-ai"))]
+    Mapped(Mmap),
+}
 
-pub(super) fn acquire(ai: &Path) -> Result<(Vec<u8>, Box<dyn ModelReader>)> {
+impl AsRef<[u8]> for WeightData {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            #[cfg(feature = "bundled-ai")]
+            Self::Embedded(bytes) => bytes,
+            #[cfg(not(feature = "bundled-ai"))]
+            Self::Mapped(map) => map,
+        }
+    }
+}
+
+pub(super) fn acquire(ai: &Path) -> Result<(Vec<u8>, Arc<WeightData>)> {
     #[cfg(feature = "bundled-ai")]
     {
         let _ = ai;
         let tokenizer = include_bytes!(env!("ZFR_AI_TOKENIZER"));
         let weights = include_bytes!(env!("ZFR_AI_WEIGHTS"));
-        Ok((
-            tokenizer.to_vec(),
-            Box::new(std::io::Cursor::new(&weights[..])),
-        ))
+        Ok((tokenizer.to_vec(), Arc::new(WeightData::Embedded(weights))))
     }
     #[cfg(not(feature = "bundled-ai"))]
     {
@@ -42,6 +56,9 @@ pub(super) fn acquire(ai: &Path) -> Result<(Vec<u8>, Box<dyn ModelReader>)> {
         let weights = manifest
             .weights
             .acquire(&dir, adjacent.as_deref(), &mut progress)?;
-        Ok((fs::read(tokenizer)?, Box::new(File::open(weights)?)))
+        let file = File::open(weights)?;
+        // SAFETY: zfr publishes verified weights atomically and never modifies a mapped file.
+        let mapped = unsafe { Mmap::map(&file)? };
+        Ok((fs::read(tokenizer)?, Arc::new(WeightData::Mapped(mapped))))
     }
 }
